@@ -96,6 +96,13 @@ class CodeMonitor:
         if not self.pacemaker_reader.is_installed():
             return False
 
+        # A configured-but-unusable shared_data_dir is reported by the
+        # pace-maker panels; never hand pace-maker's UsageModel a bogus path
+        # (it would log on every refresh and try to create directories).
+        shared_error = getattr(self.pacemaker_reader, "shared_data_dir_error", None)
+        if callable(shared_error) and isinstance(shared_error(), str):
+            return False
+
         try:
             import sys
 
@@ -292,6 +299,20 @@ class CodeMonitor:
         except Exception as e:
             logging.debug(f"Ignoring pace-maker profile cache: {type(e).__name__}: {e}")
             return None
+
+    def _safe_get_display(self):
+        """get_display(), but a rendering failure yields an error panel.
+
+        Data shown comes partly from databases other OS users can write; a
+        malformed row must never take the whole monitor down.
+        """
+        try:
+            return self.get_display()
+        except Exception as exc:  # noqa: BLE001 - last line of defence for the UI loop
+            # debug level: the error panel is the user-visible report, and a
+            # stderr line per second would corrupt the Live display.
+            logging.debug("Display refresh failed: %s", exc, exc_info=True)
+            return Text(f"Display error: {type(exc).__name__}: {exc}", style="red")
 
     def get_display(self):
         """Generate rich display for current usage"""
@@ -521,7 +542,7 @@ class CodeMonitor:
                         last_poll_time = now
 
                     # Refresh display
-                    display = self.get_display()
+                    display = self._safe_get_display()
                     live.update(display)
 
                     # Short sleep for responsive display

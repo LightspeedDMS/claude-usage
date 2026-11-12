@@ -1,11 +1,29 @@
 # Changelog
 
+## [2.20.1] - 2026-11-12
+
+Code-review fixes for the shared data dir support (#11).
+
+### Fixed
+- **A forged blockage category could kill the monitor.** A category such as `[/]` in the shared `usage.db` raised `MarkupError` in the Live loop. Categories not matching `[a-z0-9_]{1,64}` are now dropped (and not counted), and blockage labels are markup-escaped. (`pacemaker_integration.py`, `display.py`)
+- **Governance feedback could still inject a Rich tag.** `_md_to_rich` and the code-fence branch now use `rich.markup.escape` (a plain `replace("[", "\\[")` turned an attacker's `\[/]` into a real tag). The Live loop also survives any render error: `CodeMonitor._safe_get_display()` shows a "Display error" panel instead of exiting. (`display.py`, `monitor.py`)
+- **Invalid `shared_data_dir` no longer reaches pace-maker's `UsageModel`.** It was built with the sentinel path every second (log spam, mkdir attempts). All four construction sites go through `PaceMakerReader._usage_model()`, which returns `None` while `shared_data_dir_error()` is set; `_refresh_from_model` returns early.
+- **`token_cost_analyzer` no longer creates or follows files in the shared dir.** For a shared `usage.db` it refuses symlinks/FIFOs, treats a missing DB as an error (it used to create an empty 0644 `usage.db`) and opens it `mode=ro`. (`tools/token_cost_analyzer/core.py`, `cli.py`)
+- The shared dir must now be readable **and writable** (like pace-maker's own validation); an `r-x` dir is reported as an error instead of silently showing "No usage data yet".
+- Stray `<MagicMock name='Path()' ...>` SQLite files created in the repo root by `tests/test_new_status_indicators.py` (the `db_path` setter no longer wraps the value in `Path()`).
+
+### Changed
+- Documentation now states exactly what is read-only: the monitor's own SQLite readers and the token analyzer. `UsageModel` is pace-maker's own reader/writer (it may create/migrate the shared `usage.db`, like any hook) and uses pace-maker's shared-file handling.
+- The shared DB's file identity is re-checked after the first query (`confirm_same_file`); a swap after that point cannot be detected because SQLite cannot be told not to follow symlinks.
+- The current OS user (for the `@user` label) comes from `pwd`, not `LOGNAME`/`USER`.
+- `config.json`'s `shared_data_dir` is cached on (mtime, size); `SharedDataDirError` is an `OSError`; error messages use pace-maker's `pace-maker: ...` wording.
+
 ## [2.20.0] - 2026-11-12
 
 ### Added
 - **Shared pace-maker data dir support (#11, claude-pace-maker#187).** When `~/.claude-pace-maker/config.json` has `"shared_data_dir"`, the monitor reads `usage.db` and `session_registry.db` from that directory (usage snapshots, blockage stats, governance/activity events, Langfuse/secrets metrics and the agent tree, including other OS users' sessions). `config.json`, `state.json`, rule YAMLs, logs, `install_source` and `profile_cache.json` stay per user. The setting is re-read on every access, so changes apply without restarting the monitor. Default installs (setting absent or null) behave exactly as before. (`claude_usage/code_mode/shared_data_dir.py`, `claude_usage/code_mode/pacemaker_integration.py`)
 - **No silent fallback:** a configured but invalid value (not a non-empty string, not absolute, the per-user dir itself), a missing/unreadable shared dir, or a symlink/special file where a shared DB is expected shows a `Pace Maker: ERROR` panel (and the reason in the Activity panel) instead of stale per-user data.
-- Shared DBs are opened read-only (`mode=ro`).
+- The monitor's own SQLite readers open shared DBs read-only (`mode=ro`); pace-maker's `UsageModel` is pace-maker's own reader/writer (see 2.20.1).
 - Agent view labels sessions of another OS user as `workspace@user` (from the nullable `os_user` column; own-user and NULL rows render as before, older registries without the column keep working).
 - `token_cost_analyzer --db-path` defaults to the monitoring data dir's `usage.db`; an invalid setting exits with the error.
 

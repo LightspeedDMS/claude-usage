@@ -290,8 +290,11 @@ def render_activity_panel(
 
 def _md_to_rich(text):
     """Convert basic markdown formatting to Rich markup for event feed."""
-    # Escape literal brackets so Rich doesn't misinterpret them
-    text = text.replace("[", "\\[")
+    # Escape literal brackets so Rich doesn't misinterpret them. rich's
+    # escape() also doubles backslashes that precede a bracket; a plain
+    # replace("[", "\\[") turned an attacker-supplied "\[/]" into "\\[/]",
+    # i.e. a real closing tag.
+    text = escape(text)
     # Bold: **text** → [bold]text[/bold]
     text = re.sub(r"\*\*(.+?)\*\*", r"[bold]\1[/bold]", text)
     # Inline code: `text` → [cyan]text[/cyan]
@@ -318,7 +321,7 @@ def _format_feedback_lines(feedback, wrap_width):
             continue
 
         if in_code_block:
-            escaped = stripped.replace("[", "\\[")
+            escaped = escape(stripped)
             lines.append(f"  [dim cyan]{escaped}[/dim cyan]")
             continue
 
@@ -1373,8 +1376,10 @@ class UsageRenderer:
             for category, count in blockage_stats.items():
                 if category != "Total":
                     value_str = str(count)
-                    label = self._truncate_blockage_label(
-                        category, value_str, blockage_col_width
+                    label = escape(
+                        self._truncate_blockage_label(
+                            category, value_str, blockage_col_width
+                        )
                     )
                     right_lines.append(
                         self._fmt_kv(label, value_str, value_str, blockage_col_width)

@@ -223,20 +223,16 @@ class TestNoSilentFallback:
 
 
 class TestReadOnlyAccess:
-    def test_reads_work_without_write_access_to_shared_dir(self, home, shared):
+    def test_reads_work_when_the_db_files_are_read_only(self, home, shared):
         _usage_db(shared / "usage.db", blockages=1)
         _seed_registry(shared, {"agent_id": "a-1", "root": "/w/p"})
         for f in shared.iterdir():
             f.chmod(0o444)
-        shared.chmod(0o555)
-        try:
-            _config(home, shared_data_dir=str(shared))
-            r = PaceMakerReader()
-            assert r.get_blockage_stats()["total"] == 1
-            assert r.get_governance_events() == []
-            assert len(r.get_active_agent_tree()) == 1
-        finally:
-            shared.chmod(0o755)
+        _config(home, shared_data_dir=str(shared))
+        r = PaceMakerReader()
+        assert r.get_blockage_stats()["total"] == 1
+        assert r.get_governance_events() == []
+        assert len(r.get_active_agent_tree()) == 1
 
 
 class TestUntrustedRows:

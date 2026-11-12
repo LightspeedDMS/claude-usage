@@ -46,6 +46,11 @@ WRITER = textwrap.dedent(
     registry.register_agent("agent-1", "sess-1", "root", "/work/projX", reg)
     registry.record_action("agent-1", "Edit", {"file_path": "/work/projX/a.py"},
                            time.time(), reg)
+    from pacemaker.usage_model import UsageModel
+    UsageModel(db_path=usage).store_api_response({
+        "five_hour": {"utilization": 12.5, "resets_at": "2099-01-01T00:00:00+00:00"},
+        "seven_day": {"utilization": 30.0, "resets_at": "2099-01-02T00:00:00+00:00"},
+    })
     """
 )
 
@@ -66,6 +71,7 @@ def shared_setup(tmp_path, monkeypatch):
         [sys.executable, "-c", WRITER], env=env, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
+    (pm / "install_source").write_text(str(PM_SRC.parent))
     monkeypatch.setenv("HOME", str(home))
     return home, shared
 
@@ -88,6 +94,18 @@ def test_monitor_reads_blockages_governance_and_agents(shared_setup):
     assert [n["workspace_root"] for n in tree] == ["/work/projX"]
     assert tree[0]["actions"][0]["tool_name"] == "Edit"
     assert "os_user" not in tree[0]  # written by the current user
+
+
+def test_usage_model_path_works_in_shared_mode(shared_setup):
+    # UsageModel is pace-maker's own reader/writer (it may create/migrate the
+    # shared DB like any hook); the monitor reaches it via _usage_model().
+    reader = PaceMakerReader()
+    usage = reader._get_latest_usage()
+    assert usage is not None
+    assert usage["five_hour_util"] == 12.5
+    assert usage["seven_day_util"] == 30.0
+    assert reader.is_fallback_active() is False
+    assert reader.get_status()["has_data"] is True
 
 
 def test_other_os_user_rows_are_labelled(shared_setup):

@@ -285,7 +285,7 @@ Optional integration with [Claude Pace Maker](https://github.com/LightspeedDMS/c
 - **Stale Data Warning**: Displays warning when pace-maker usage data is outdated
 
 **Shared data directory (pace-maker `shared_data_dir`):**
-- If `~/.claude-pace-maker/config.json` contains `"shared_data_dir": "/var/lib/claude-pace-maker"`, the monitor reads `usage.db` and `session_registry.db` from that directory (read-only), so it shows live data including other OS users' sessions (labelled `workspace@user` in the Activity panel). Config, state, rules and logs stay in `~/.claude-pace-maker`.
+- If `~/.claude-pace-maker/config.json` contains `"shared_data_dir": "/var/lib/claude-pace-maker"`, the monitor reads `usage.db` and `session_registry.db` from that directory, so it shows live data including other OS users' sessions (labelled `workspace@user` in the Activity panel). Config, state, rules and logs stay in `~/.claude-pace-maker`. The directory must be readable and writable by the monitor's user, like for pace-maker itself. The monitor's own SQLite readers (blockage stats, events, agent tree) open the databases read-only; usage snapshots and pacing state go through pace-maker's `UsageModel`, which behaves like a pace-maker hook and uses pace-maker's own shared-file handling (it may create or migrate the shared `usage.db`).
 - Without the setting (or with `null`) nothing changes.
 - A configured but invalid or unusable directory shows a `Pace Maker: ERROR` panel; the monitor never falls back to the stale per-user databases.
 - Text coming from the shared databases is sanitised before it is rendered (control characters stripped, length bounded, Rich markup escaped).

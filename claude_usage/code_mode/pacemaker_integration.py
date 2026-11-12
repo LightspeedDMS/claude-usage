@@ -4,9 +4,9 @@ Reads pace-maker database and config to display throttling status
 in the usage monitor without requiring pace-maker to be installed.
 """
 
-import getpass
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 from typing import Optional, Dict, Any
@@ -17,6 +17,8 @@ from .shared_data_dir import (
     OS_USER_MAX_LEN,
     SharedDataDirError,
     check_monitoring_dir,
+    confirm_same_file,
+    current_os_user,
     ensure_regular_db,
     resolve_monitoring_dir,
     sanitize_multiline_text,
@@ -80,6 +82,9 @@ KNOWN_BLOCKAGE_CATEGORIES = [
 ]
 
 _KNOWN_BLOCKAGE_LABELS = dict(KNOWN_BLOCKAGE_CATEGORIES)
+
+# Shape of a legitimate blockage category (pace-maker uses snake_case tokens).
+VALID_BLOCKAGE_CATEGORY = re.compile(r"[a-z0-9_]{1,64}")
 
 
 def _humanize_blockage_category(category: str) -> str:
@@ -226,7 +231,7 @@ class PaceMakerReader:
 
     @db_path.setter
     def db_path(self, value) -> None:
-        self._db_path_override = Path(value)
+        self._db_path_override = value
 
     def _checked_monitoring_file(self, filename: str) -> Path:
         """Path of a monitoring DB; raises SharedDataDirError if unusable."""
@@ -264,17 +269,54 @@ class PaceMakerReader:
             return str(exc)
         return None
 
+    def _usage_model(self):
+        """Build pace-maker's UsageModel for self.db_path, or None if unusable.
+
+        UsageModel is pace-maker's own reader/writer: like any pace-maker hook
+        it may create or migrate the usage DB and, in shared mode, goes through
+        pace-maker's shared-file handling. It is therefore never built for an
+        unusable shared_data_dir (that would log on every poll and try to
+        create directories); callers treat None as "no data".
+
+        Raises:
+            ImportError: pace-maker is not importable.
+        """
+        if self.shared_data_dir_error():
+            return None
+        import sys
+
+        pm_src = self._get_pacemaker_src_path()
+        if pm_src and str(pm_src) not in sys.path:
+            sys.path.insert(0, str(pm_src))
+
+        from pacemaker.usage_model import UsageModel
+
+        return UsageModel(db_path=str(self.db_path))
+
     def _open_db(self, path: Path) -> sqlite3.Connection:
         """Open a monitoring DB for reading.
 
         Databases in the shared dir are opened read-only (other OS users own
         and write them); the per-user DB keeps its original open sequence.
+        Symlinks/special files are refused before opening, and the file's
+        identity is re-checked after the first query. A swap between that
+        re-check and later queries on the same connection is not detectable
+        (SQLite cannot be told not to follow symlinks); the sticky bit on the
+        shared dir narrows it further.
         Raises SharedDataDirError if the shared setting is unusable.
         """
         monitoring_dir = resolve_monitoring_dir(self.pm_dir)
         if monitoring_dir != self.pm_dir and path.parent == monitoring_dir:
+            identity = ensure_regular_db(path)
             uri = "file:" + quote(str(path)) + "?mode=ro"
-            return sqlite3.connect(uri, timeout=DB_TIMEOUT, uri=True)
+            conn = sqlite3.connect(uri, timeout=DB_TIMEOUT, uri=True)
+            try:
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+                confirm_same_file(path, identity)
+            except (sqlite3.Error, SharedDataDirError):
+                conn.close()
+                raise
+            return conn
         conn = sqlite3.connect(str(path), timeout=DB_TIMEOUT)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -346,15 +388,9 @@ class PaceMakerReader:
             True if fallback state is 'fallback', False otherwise.
         """
         try:
-            import sys
-
-            pm_src = self._get_pacemaker_src_path()
-            if pm_src and str(pm_src) not in sys.path:
-                sys.path.insert(0, str(pm_src))
-
-            from pacemaker.usage_model import UsageModel
-
-            model = UsageModel(db_path=str(self.db_path))
+            model = self._usage_model()
+            if model is None:
+                return False
             return model.is_fallback_active()
         except ImportError:
             # UsageModel not installed — pace-maker not available
@@ -531,14 +567,15 @@ class PaceMakerReader:
             # Fetch coefficients (calibrated preferred, fallback to defaults)
             try:
                 from pacemaker.fallback import _DEFAULT_TOKEN_COSTS
-                from pacemaker.usage_model import UsageModel
 
                 coeff_5h_5x = _DEFAULT_TOKEN_COSTS["5x"]["coefficient_5h"]
                 coeff_5h_20x = _DEFAULT_TOKEN_COSTS["20x"]["coefficient_5h"]
                 coeff_7d_5x = _DEFAULT_TOKEN_COSTS["5x"]["coefficient_7d"]
                 coeff_7d_20x = _DEFAULT_TOKEN_COSTS["20x"]["coefficient_7d"]
 
-                model = UsageModel(db_path=str(self.db_path))
+                model = self._usage_model()
+                if model is None:
+                    raise ImportError("shared_data_dir unusable")
                 cal_5x = model._get_calibrated_coefficients("5x")
                 if cal_5x is not None:
                     coeff_5h_5x, coeff_7d_5x = cal_5x
@@ -659,15 +696,9 @@ class PaceMakerReader:
             seven_day_util, seven_day_resets_at. Returns None if no data.
         """
         try:
-            import sys
-
-            pm_src = self._get_pacemaker_src_path()
-            if pm_src and str(pm_src) not in sys.path:
-                sys.path.insert(0, str(pm_src))
-
-            from pacemaker.usage_model import UsageModel
-
-            model = UsageModel(db_path=str(self.db_path))
+            model = self._usage_model()
+            if model is None:
+                return None
             snapshot = model.get_current_usage()
             if snapshot is None:
                 return None
@@ -745,6 +776,12 @@ class PaceMakerReader:
             result = {category: 0 for category, _ in KNOWN_BLOCKAGE_CATEGORIES}
             total = 0
             for category, count in rows:
+                # Categories come from a DB other OS users may write: a name
+                # that is not a plain snake_case token is dropped.
+                if not isinstance(category, str) or not (
+                    VALID_BLOCKAGE_CATEGORY.fullmatch(category)
+                ):
+                    continue
                 total += count
                 result[category] = count
             result["total"] = total
@@ -1415,7 +1452,7 @@ class PaceMakerReader:
         OS users sharing the registry (pace-maker #187) are labelled.
         """
         user = sanitize_text(raw, OS_USER_MAX_LEN)
-        return "" if user == getpass.getuser() else user
+        return "" if user == current_os_user() else user
 
     def _agent_build_tree(self, conn, rows, now: float) -> list:
         """Assemble the agent tree from DB rows.

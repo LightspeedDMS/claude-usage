@@ -103,12 +103,12 @@ class TestCheckMonitoringDir:
             check_monitoring_dir(f, pm_dir)
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
-    def test_unreadable_shared_dir_raises(self, pm_dir, tmp_path):
+    def test_unwritable_shared_dir_raises(self, pm_dir, tmp_path):
         d = tmp_path / "locked"
         d.mkdir()
-        d.chmod(0)
+        d.chmod(0o500)
         try:
-            with pytest.raises(SharedDataDirError, match="not readable"):
+            with pytest.raises(SharedDataDirError, match="not writable"):
                 check_monitoring_dir(d, pm_dir)
         finally:
             d.chmod(0o700)

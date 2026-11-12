@@ -6,7 +6,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -73,16 +73,20 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--output-json", action="store_true")
     args = p.parse_args()
+    args.untrusted_db = False
     if args.db_path is None:
         try:
-            args.db_path = _default_db_path()
+            args.db_path, args.untrusted_db = _default_db_path()
         except SharedDataDirError as exc:
             p.error(str(exc))
     return args
 
 
-def _default_db_path() -> str:
+def _default_db_path() -> Tuple[str, bool]:
     """usage.db in pace-maker's monitoring data dir (issue #11).
+
+    Returns (path, in_shared_dir). A DB in the shared dir is untrusted input
+    (other OS users write there) and is loaded read-only.
 
     Raises SharedDataDirError when shared_data_dir is configured but unusable;
     there is deliberately no fallback to the per-user database.
@@ -90,7 +94,7 @@ def _default_db_path() -> str:
     pm_dir = Path(os.path.expanduser("~/.claude-pace-maker"))
     monitoring_dir = resolve_monitoring_dir(pm_dir)
     check_monitoring_dir(monitoring_dir, pm_dir)
-    return str(monitoring_dir / "usage.db")
+    return str(monitoring_dir / "usage.db"), monitoring_dir != pm_dir
 
 
 def _load_events(args) -> tuple:
@@ -108,7 +112,13 @@ def _load_events(args) -> tuple:
             sys.exit(1)
 
     print("Loading utilization snapshots...", file=sys.stderr)
-    snapshots = load_snapshots(args.db_path)
+    try:
+        snapshots = load_snapshots(
+            args.db_path, untrusted=getattr(args, "untrusted_db", False)
+        )
+    except OSError as exc:
+        print(f"ERROR: Cannot read {args.db_path}: {exc}", file=sys.stderr)
+        sys.exit(1)
     if not snapshots:
         print("ERROR: No snapshots found.", file=sys.stderr)
         sys.exit(1)

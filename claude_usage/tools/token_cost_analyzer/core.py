@@ -6,6 +6,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
+
+from claude_usage.code_mode.shared_data_dir import (
+    SharedDataDirError,
+    confirm_same_file,
+    ensure_regular_db,
+)
 
 # Feature column layout: 4 token types x 3 model families = 12 features
 FEATURE_NAMES = [
@@ -134,9 +141,40 @@ def parse_transcript_file(path: str) -> List[Dict]:
     return events
 
 
-def load_snapshots(db_path: str) -> List[Tuple[int, float, float]]:
-    """Load utilization snapshots sorted ascending by timestamp."""
-    conn = sqlite3.connect(db_path)
+def open_untrusted_db(db_path: str) -> sqlite3.Connection:
+    """Open a DB in pace-maker's shared dir strictly read-only.
+
+    Other OS users can write the shared dir, so: symlinks/special files are
+    refused (no FIFO hang: lstat only), a missing file is an error rather than
+    an empty DB created with the wrong mode, and the connection is read-only.
+
+    Raises:
+        FileNotFoundError: the DB does not exist.
+        SharedDataDirError: symlink/special file, or the file was swapped.
+    """
+    path = Path(db_path)
+    identity = ensure_regular_db(path)
+    if identity is None:
+        raise FileNotFoundError(f"database not found: {db_path}")
+    conn = sqlite3.connect("file:" + quote(db_path) + "?mode=ro", uri=True)
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        confirm_same_file(path, identity)
+    except (sqlite3.Error, SharedDataDirError):
+        conn.close()
+        raise
+    return conn
+
+
+def load_snapshots(
+    db_path: str, untrusted: bool = False
+) -> List[Tuple[int, float, float]]:
+    """Load utilization snapshots sorted ascending by timestamp.
+
+    ``untrusted=True`` is for a usage.db in pace-maker's shared data dir
+    (see open_untrusted_db); the default keeps the original behaviour.
+    """
+    conn = open_untrusted_db(db_path) if untrusted else sqlite3.connect(db_path)
     try:
         cur = conn.execute(
             "SELECT timestamp, five_hour_util, seven_day_util "
