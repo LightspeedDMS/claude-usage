@@ -232,6 +232,13 @@ def shared_umask() -> Iterator[None]:
     ``data_dir._umask_scope``: the umask is process-wide, so entries are
     counted and the original value is restored by the last one out. Keep the
     scope tight (connect + first query only).
+
+    Caveat: this refcount and pace-maker's own ``_umask_scope`` (entered
+    inside UsageModel) are two separate refcounts over the one process
+    umask. Overlapping scopes from different threads could therefore
+    restore a wrong value. That is safe here only because every DB open
+    happens on the main thread; the other thread is the stdin key reader,
+    which never touches a database.
     """
     global _umask_depth, _umask_saved
     with _umask_lock:

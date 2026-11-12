@@ -330,6 +330,16 @@ def _md_to_rich(text):
     return "".join(out)
 
 
+def _markup_lines(lines):
+    """Parse markup line by line and join with newlines.
+
+    Parsing "\\n".join(lines) in one go lets a tag span two lines: an
+    untrusted line ending in "[/" and the next one starting with "]" would
+    form a closing tag and raise MarkupError.
+    """
+    return Text("\n").join(Text.from_markup(line) for line in lines)
+
+
 def _format_feedback_lines(feedback, wrap_width):
     """Wrap feedback text and apply markdown-to-Rich-markup styling."""
     if not feedback:
@@ -1378,7 +1388,7 @@ class UsageRenderer:
                     unavailable_reason=pacemaker_status.get("shared_data_dir_error"),
                 )
             )
-            activity_content = Text.from_markup("\n".join(activity_lines))
+            activity_content = _markup_lines(activity_lines)
 
             single_table = Table.grid(padding=(0, 0))
             single_table.add_column("activity", ratio=1)
@@ -1392,7 +1402,7 @@ class UsageRenderer:
 
         # panel_index == 0: two-column layout (Settings + Blockages/Langfuse/Secrets)
         left_lines[0] = "[bold]Settings ◀ 1/2 ▶[/bold]"
-        left_content = Text.from_markup("\n".join(left_lines))
+        left_content = _markup_lines(left_lines)
 
         # Build right column - Blockage statistics and Langfuse metrics
         right_lines = []
@@ -1471,7 +1481,7 @@ class UsageRenderer:
         else:
             right_lines.append("(unavailable)")
 
-        right_content = Text.from_markup("\n".join(right_lines))
+        right_content = _markup_lines(right_lines)
 
         # Add row to table
         table.add_row(left_content, right_content)

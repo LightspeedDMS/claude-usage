@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.20.3] - 2026-11-12
+
+### Fixed
+- **A markup tag could pair up across two Activity panel lines.** `render_bottom_section` parsed `"\n".join(lines)` as one markup string, so an action target ending in `zzzzzz[/` on one agent line and a workspace `/w/]evil` on the next formed a closing tag, raised `MarkupError` and turned the whole Activity view into "Display error". The activity, left and right columns are now parsed line by line (`_markup_lines`). Regression test with that exact two-agent tree plus a seeded cross-line fuzz. (`display.py`)
+
+### Changed
+- Documented in `shared_umask` that it and pace-maker's own `_umask_scope` (inside `UsageModel`) are separate refcounts over the one process umask, which is safe only because all DB opens happen on the main thread (the other thread is the stdin key reader).
+
 ## [2.20.2] - 2026-11-12
 
 Re-review fixes for the shared data dir support (#11).
