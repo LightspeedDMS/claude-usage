@@ -284,6 +284,12 @@ Optional integration with [Claude Pace Maker](https://github.com/LightspeedDMS/c
 - Displays real-time adaptive pacing status
 - **Stale Data Warning**: Displays warning when pace-maker usage data is outdated
 
+**Shared data directory (pace-maker `shared_data_dir`):**
+- If `~/.claude-pace-maker/config.json` contains `"shared_data_dir": "/var/lib/claude-pace-maker"`, the monitor reads `usage.db` and `session_registry.db` from that directory (read-only), so it shows live data including other OS users' sessions (labelled `workspace@user` in the Activity panel). Config, state, rules and logs stay in `~/.claude-pace-maker`.
+- Without the setting (or with `null`) nothing changes.
+- A configured but invalid or unusable directory shows a `Pace Maker: ERROR` panel; the monitor never falls back to the stale per-user databases.
+- Text coming from the shared databases is sanitised before it is rendered (control characters stripped, length bounded, Rich markup escaped).
+
 **Resilient Fallback Mode:**
 - When the Claude API returns 429 errors, the monitor continues displaying usage data via pace-maker's fallback mode
 - Utilization values are synthesized from accumulated token costs + baseline snapshot

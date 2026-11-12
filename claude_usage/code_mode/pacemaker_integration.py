@@ -4,12 +4,28 @@ Reads pace-maker database and config to display throttling status
 in the usage monitor without requiring pace-maker to be installed.
 """
 
+import getpass
 import json
 import logging
 import sqlite3
 from pathlib import Path
 from typing import Optional, Dict, Any
 from datetime import datetime
+from urllib.parse import quote
+
+from .shared_data_dir import (
+    OS_USER_MAX_LEN,
+    SharedDataDirError,
+    check_monitoring_dir,
+    ensure_regular_db,
+    resolve_monitoring_dir,
+    sanitize_multiline_text,
+    sanitize_text,
+)
+
+# Stand-in directory used when shared_data_dir is configured but unusable:
+# it cannot exist, so no reader ever falls back to the per-user databases.
+UNUSABLE_SHARED_DIR = Path("/nonexistent/claude-usage-invalid-shared_data_dir")
 
 # Constants for time calculations
 SECONDS_IN_24_HOURS = 86400
@@ -191,12 +207,81 @@ class PaceMakerReader:
         """Initialize pace-maker reader with default paths"""
         self.pm_dir = Path.home() / ".claude-pace-maker"
         self.config_path = self.pm_dir / "config.json"
-        self.db_path = self.pm_dir / "usage.db"
         self.state_path = self.pm_dir / "state.json"
         # Cache for blockage stats (AC4)
         self._blockage_stats_cache = None
         self._blockage_stats_cache_time = 0
         self._cache_ttl_seconds = 5
+
+    # Explicit usage.db override (tests / tools); None = follow config.json.
+    # Class-level default so instances built with __new__ also work.
+    _db_path_override: Optional[Path] = None
+
+    @property
+    def db_path(self) -> Path:
+        """usage.db location (explicit override, else shared/per-user dir)."""
+        if self._db_path_override is not None:
+            return self._db_path_override
+        return self._monitoring_file("usage.db")
+
+    @db_path.setter
+    def db_path(self, value) -> None:
+        self._db_path_override = Path(value)
+
+    def _checked_monitoring_file(self, filename: str) -> Path:
+        """Path of a monitoring DB; raises SharedDataDirError if unusable."""
+        monitoring_dir = resolve_monitoring_dir(self.pm_dir)
+        check_monitoring_dir(monitoring_dir, self.pm_dir)
+        path = monitoring_dir / filename
+        if monitoring_dir != self.pm_dir:
+            ensure_regular_db(path)
+        return path
+
+    def _monitoring_file(self, filename: str) -> Path:
+        """Like _checked_monitoring_file but never raises.
+
+        An unusable shared dir maps to a path that cannot exist, so every
+        reader reports "no data" instead of reading the per-user DB; the
+        reason is exposed by shared_data_dir_error() and shown by the UI.
+        """
+        try:
+            return self._checked_monitoring_file(filename)
+        except SharedDataDirError as exc:
+            logging.debug("shared_data_dir unusable for %s: %s", filename, exc)
+            return UNUSABLE_SHARED_DIR / filename
+
+    @property
+    def registry_path(self) -> Path:
+        """session_registry.db location (shared/per-user dir)."""
+        return self._monitoring_file("session_registry.db")
+
+    def shared_data_dir_error(self) -> Optional[str]:
+        """Why a configured shared_data_dir is unusable, or None if fine."""
+        try:
+            self._checked_monitoring_file("usage.db")
+            self._checked_monitoring_file("session_registry.db")
+        except SharedDataDirError as exc:
+            return str(exc)
+        return None
+
+    def _open_db(self, path: Path) -> sqlite3.Connection:
+        """Open a monitoring DB for reading.
+
+        Databases in the shared dir are opened read-only (other OS users own
+        and write them); the per-user DB keeps its original open sequence.
+        Raises SharedDataDirError if the shared setting is unusable.
+        """
+        monitoring_dir = resolve_monitoring_dir(self.pm_dir)
+        if monitoring_dir != self.pm_dir and path.parent == monitoring_dir:
+            uri = "file:" + quote(str(path)) + "?mode=ro"
+            return sqlite3.connect(uri, timeout=DB_TIMEOUT, uri=True)
+        conn = sqlite3.connect(str(path), timeout=DB_TIMEOUT)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            conn.close()
+            raise
+        return conn
 
     def _get_pacemaker_src_path(self) -> Optional[Path]:
         """Find pace-maker source directory path.
@@ -269,7 +354,7 @@ class PaceMakerReader:
 
             from pacemaker.usage_model import UsageModel
 
-            model = UsageModel(db_path=str(self.pm_dir / "usage.db"))
+            model = UsageModel(db_path=str(self.db_path))
             return model.is_fallback_active()
         except ImportError:
             # UsageModel not installed — pace-maker not available
@@ -318,12 +403,16 @@ class PaceMakerReader:
         enabled = config.get("enabled", False)
 
         # Get latest usage data from database
-        usage_data = self._get_latest_usage()
+        # A configured-but-unusable shared_data_dir is reported, never papered
+        # over with the (stale) per-user databases.
+        shared_error = self.shared_data_dir_error()
+        usage_data = None if shared_error else self._get_latest_usage()
         if not usage_data:
-            codex = self._read_codex_usage()
+            codex = None if shared_error else self._read_codex_usage()
             return {
                 "enabled": enabled,
                 "has_data": False,
+                "shared_data_dir_error": shared_error,
                 "intent_validation_enabled": config.get(
                     "intent_validation_enabled", False
                 ),
@@ -526,8 +615,7 @@ class PaceMakerReader:
         if not self.db_path.exists():
             return None
         try:
-            with sqlite3.connect(str(self.db_path), timeout=DB_TIMEOUT) as conn:
-                conn.execute("PRAGMA journal_mode=WAL")
+            with self._open_db(self.db_path) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
@@ -610,8 +698,7 @@ class PaceMakerReader:
         """
         conn = None
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=DB_TIMEOUT)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = self._open_db(self.db_path)
             cursor = conn.cursor()
             cursor.execute(
                 """
@@ -745,8 +832,7 @@ class PaceMakerReader:
 
             cutoff = time.time() - SECONDS_IN_24_HOURS
 
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = self._open_db(self.db_path)
             try:
                 cursor = conn.cursor()
 
@@ -805,8 +891,7 @@ class PaceMakerReader:
 
             cutoff = time.time() - SECONDS_IN_24_HOURS
 
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = self._open_db(self.db_path)
             try:
                 cursor = conn.cursor()
 
@@ -1137,8 +1222,7 @@ class PaceMakerReader:
 
             cutoff = time.time() - window_seconds
 
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = self._open_db(self.db_path)
             try:
                 cursor = conn.cursor()
                 cursor.execute(
@@ -1154,10 +1238,10 @@ class PaceMakerReader:
                 rows = cursor.fetchall()
                 return [
                     {
-                        "event_type": row[0],
-                        "project_name": row[1],
-                        "session_id": row[2],
-                        "feedback_text": row[3],
+                        "event_type": sanitize_text(row[0]),
+                        "project_name": sanitize_text(row[1]),
+                        "session_id": sanitize_text(row[2]),
+                        "feedback_text": sanitize_multiline_text(row[3]),
                         "timestamp": row[4],
                     }
                     for row in rows
@@ -1189,8 +1273,7 @@ class PaceMakerReader:
 
             cutoff = time.time() - window_seconds
 
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = self._open_db(self.db_path)
             try:
                 cursor = conn.cursor()
                 cursor.execute(
@@ -1210,7 +1293,13 @@ class PaceMakerReader:
                     (cutoff, cutoff),
                 )
                 rows = cursor.fetchall()
-                return [{"event_code": row[0], "status": row[1]} for row in rows]
+                return [
+                    {
+                        "event_code": sanitize_text(row[0]),
+                        "status": sanitize_text(row[1]),
+                    }
+                    for row in rows
+                ]
             finally:
                 conn.close()
 
@@ -1226,21 +1315,24 @@ class PaceMakerReader:
         """
         import time as _time
 
-        registry_path = self.pm_dir / "session_registry.db"
+        registry_path = self.registry_path
         if not registry_path.exists():
             return None
         try:
-            conn = sqlite3.connect(str(registry_path), timeout=DB_TIMEOUT)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = self._open_db(registry_path)
             conn.row_factory = sqlite3.Row
             try:
                 now = _time.time()
                 stale_cutoff = now - AGENT_STALE_SECONDS
                 ended_cutoff = now - AGENT_ENDED_VISIBLE_SECONDS
 
+                # os_user is an additive nullable column (pace-maker #187);
+                # registries written by older pace-maker versions lack it.
+                agent_cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+                user_col = "os_user" if "os_user" in agent_cols else "NULL AS os_user"
                 rows = conn.execute(
                     "SELECT agent_id, session_id, role, subagent_type, "
-                    "workspace_root, last_seen, ended_at "
+                    f"workspace_root, last_seen, ended_at, {user_col} "
                     "FROM agents "
                     "WHERE (ended_at IS NULL AND last_seen >= ?) "
                     "OR (ended_at IS NOT NULL AND ended_at >= ?) "
@@ -1305,11 +1397,25 @@ class PaceMakerReader:
         return list(
             reversed(
                 [
-                    {"tool_name": r["tool_name"], "target": r["target"], "ts": r["ts"]}
+                    {
+                        "tool_name": sanitize_text(r["tool_name"]),
+                        "target": sanitize_text(r["target"]),
+                        "ts": r["ts"],
+                    }
                     for r in action_rows
                 ]
             )
         )
+
+    @staticmethod
+    def _foreign_os_user(raw) -> str:
+        """Sanitised os_user of a row, or '' when absent or the current user.
+
+        Single-user installs therefore render exactly as before; only other
+        OS users sharing the registry (pace-maker #187) are labelled.
+        """
+        user = sanitize_text(raw, OS_USER_MAX_LEN)
+        return "" if user == getpass.getuser() else user
 
     def _agent_build_tree(self, conn, rows, now: float) -> list:
         """Assemble the agent tree from DB rows.
@@ -1336,13 +1442,17 @@ class PaceMakerReader:
                     and (now - row["last_seen"]) > AGENT_STALE_VISUAL_SECONDS
                 ):
                     status = "ended_visible"
-                roots_map[row["session_id"]] = {
+                root = {
                     "agent_id": row["agent_id"],
-                    "workspace_root": row["workspace_root"],
+                    "workspace_root": sanitize_text(row["workspace_root"]),
                     "actions": self._agent_get_actions(conn, row["agent_id"]),
                     "status": status,
                     "subagents": [],
                 }
+                foreign_user = self._foreign_os_user(row["os_user"])
+                if foreign_user:
+                    root["os_user"] = foreign_user
+                roots_map[row["session_id"]] = root
             else:
                 subagent_rows.append((row, status))
 
@@ -1350,7 +1460,7 @@ class PaceMakerReader:
         for row, status in subagent_rows:
             sub = {
                 "agent_id": row["agent_id"],
-                "subagent_type": row["subagent_type"],
+                "subagent_type": sanitize_text(row["subagent_type"]),
                 "actions": self._agent_get_actions(conn, row["agent_id"]),
                 "status": status,
             }

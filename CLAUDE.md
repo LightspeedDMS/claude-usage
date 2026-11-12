@@ -138,6 +138,16 @@ Key functions: `format_action()`, `format_trail()`, `render_agent_line()`, `rend
 
 ---
 
+## Shared Data Dir (issue #11, pace-maker #187)
+
+- `PaceMakerReader.db_path` / `.registry_path` are properties resolved on every access by `code_mode/shared_data_dir.py::resolve_monitoring_dir(pm_dir)`. Only `usage.db` and `session_registry.db` move; `config_path`, `state_path`, rule YAMLs, logs, `install_source`, `profile_cache.json` stay under `pm_dir`. Never build those two DB paths from `pm_dir` directly.
+- The resolver is a small local copy of pace-maker's `pacemaker.data_dir` rules (non-empty string, absolute, not the per-user dir by realpath; absent/null/unparseable config = legacy) so it works with any installed pace-maker version. Keep it in sync if pace-maker's rules change (`claude-pace-maker/docs/dev/shared-data-dir.md`).
+- Configured-but-unusable setting: `_monitoring_file()` returns a path under `UNUSABLE_SHARED_DIR` (cannot exist), so every reader reports "no data"; `shared_data_dir_error()` returns the reason and `get_status()` puts it in `shared_data_dir_error`, which the Pace Maker panel and the Activity panel show. No fallback to the per-user DBs, ever.
+- Shared DBs are opened read-only via `_open_db()` (URI `mode=ro`, no `PRAGMA journal_mode`); symlinks/special files in the shared dir are refused (`ensure_regular_db`).
+- Rows are untrusted (written by other OS users): everything rendered goes through `sanitize_text` / `sanitize_multiline_text`, and `render_agent_line`, `render_activity_panel` and the event-feed header escape Rich markup. Add a forged-row test for any new rendered column.
+- `os_user` (nullable, additive) is read from `agents` only if the column exists; it is attached to root nodes only when it differs from the current user.
+- Tests: `tests/test_shared_data_dir_11.py`, `test_pacemaker_shared_dir_11*.py` (real files under a temp HOME; the integration test runs real pace-maker code from `~/Dev/claude-pace-maker/src` or `CLAUDE_USAGE_TEST_PACEMAKER_SRC`, skipped if absent). Running the suite needs `pytest`, `rich`, `requests`, `numpy`.
+
 ## Technologies
 
 - **Rich**: Terminal UI with progress bars and live updates

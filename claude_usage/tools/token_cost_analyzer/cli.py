@@ -5,9 +5,16 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
+
+from claude_usage.code_mode.shared_data_dir import (
+    SharedDataDirError,
+    check_monitoring_dir,
+    resolve_monitoring_dir,
+)
 
 from .core import (
     N_FEATURES,
@@ -29,7 +36,11 @@ def _parse_args() -> argparse.Namespace:
         description="Reverse-engineer Claude subscription token costs via regression."
     )
     p.add_argument(
-        "--db-path", default=os.path.expanduser("~/.claude-pace-maker/usage.db")
+        "--db-path",
+        default=None,
+        help="pace-maker usage.db (default: the monitoring data dir, i.e. "
+        "shared_data_dir from ~/.claude-pace-maker/config.json if set, "
+        "else ~/.claude-pace-maker)",
     )
     p.add_argument(
         "--transcripts-dir", default=os.path.expanduser("~/.claude/projects")
@@ -61,7 +72,25 @@ def _parse_args() -> argparse.Namespace:
     )
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--output-json", action="store_true")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.db_path is None:
+        try:
+            args.db_path = _default_db_path()
+        except SharedDataDirError as exc:
+            p.error(str(exc))
+    return args
+
+
+def _default_db_path() -> str:
+    """usage.db in pace-maker's monitoring data dir (issue #11).
+
+    Raises SharedDataDirError when shared_data_dir is configured but unusable;
+    there is deliberately no fallback to the per-user database.
+    """
+    pm_dir = Path(os.path.expanduser("~/.claude-pace-maker"))
+    monitoring_dir = resolve_monitoring_dir(pm_dir)
+    check_monitoring_dir(monitoring_dir, pm_dir)
+    return str(monitoring_dir / "usage.db")
 
 
 def _load_events(args) -> tuple:

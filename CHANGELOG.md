@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.20.0] - 2026-11-12
+
+### Added
+- **Shared pace-maker data dir support (#11, claude-pace-maker#187).** When `~/.claude-pace-maker/config.json` has `"shared_data_dir"`, the monitor reads `usage.db` and `session_registry.db` from that directory (usage snapshots, blockage stats, governance/activity events, Langfuse/secrets metrics and the agent tree, including other OS users' sessions). `config.json`, `state.json`, rule YAMLs, logs, `install_source` and `profile_cache.json` stay per user. The setting is re-read on every access, so changes apply without restarting the monitor. Default installs (setting absent or null) behave exactly as before. (`claude_usage/code_mode/shared_data_dir.py`, `claude_usage/code_mode/pacemaker_integration.py`)
+- **No silent fallback:** a configured but invalid value (not a non-empty string, not absolute, the per-user dir itself), a missing/unreadable shared dir, or a symlink/special file where a shared DB is expected shows a `Pace Maker: ERROR` panel (and the reason in the Activity panel) instead of stale per-user data.
+- Shared DBs are opened read-only (`mode=ro`).
+- Agent view labels sessions of another OS user as `workspace@user` (from the nullable `os_user` column; own-user and NULL rows render as before, older registries without the column keep working).
+- `token_cost_analyzer --db-path` defaults to the monitoring data dir's `usage.db`; an invalid setting exits with the error.
+
+### Security
+- Text read from the shared DBs (workspace, subagent type, tool name, action target, event type/project/session/feedback, `os_user`) is stripped of control characters / ANSI sequences / newlines and length-bounded (120 chars, `os_user` 32), and Rich markup in it is escaped so another OS user cannot inject terminal escapes or crash rendering.
+
 ## [2.19.6] - 2026-10-15
 
 ### Fixed

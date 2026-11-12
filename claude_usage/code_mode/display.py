@@ -4,11 +4,11 @@ import re
 import textwrap
 import time
 from datetime import datetime, timezone
+from rich.markup import escape
 from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 from rich.text import Text
 from rich.console import Group
-
 
 # Codex usage color thresholds (used_percent > threshold → that color)
 CODEX_RED_THRESHOLD = 95  # >95% → red
@@ -86,6 +86,7 @@ AGENT_LINE_DEFAULT_PANEL_WIDTH = 52  # default total width for a panel line
 AGENT_LINE_MAX_SUBAGENT_TYPE_LEN = 16  # max chars for subagent_type label
 AGENT_LINE_MAX_WORKSPACE_NAME_LEN = 18  # max chars for workspace basename
 AGENT_LINE_MAX_LABEL_LEN = 18  # max chars for synthetic group label
+AGENT_LINE_MAX_OS_USER_LEN = 8  # max chars for the @os_user suffix of a root
 
 # Activity carousel panel constants
 ACTIVITY_HEADER_RULE_WIDTH = 18  # width of the separator line under the activity header
@@ -212,11 +213,21 @@ def render_agent_line(node, panel_width=AGENT_LINE_DEFAULT_PANEL_WIDTH):
         body = format_trail(node.get("actions", []), trail_budget)
     else:
         raw_ws = os.path.basename(str(node.get("workspace_root", ""))) or "unknown"
-        ws = _truncate(raw_ws, AGENT_LINE_MAX_WORKSPACE_NAME_LEN)
+        os_user = node.get("os_user")
+        if os_user:
+            # Sessions of another OS user (pace-maker shared data dir): label
+            # them "workspace@user" within the same name column width.
+            user = _truncate(os_user, AGENT_LINE_MAX_OS_USER_LEN)
+            ws_budget = AGENT_LINE_MAX_WORKSPACE_NAME_LEN - len(user) - 1
+            ws = _truncate(raw_ws, max(ws_budget, 1)) + "@" + user
+        else:
+            ws = _truncate(raw_ws, AGENT_LINE_MAX_WORKSPACE_NAME_LEN)
         prefix = f"▸ {ws}"
         body = format_trail(node.get("actions", []), trail_budget)
 
-    line = f"{prefix:<{ACTIVITY_PANEL_FIXED_PREFIX}}{body}"
+    # Names and targets come from databases other OS users may write: escape
+    # Rich markup so they cannot inject tags or raise MarkupError.
+    line = escape(f"{prefix:<{ACTIVITY_PANEL_FIXED_PREFIX}}{body}")
 
     if node.get("status") == "ended_visible":
         line = f"[dim]{line}[/dim]"
@@ -225,7 +236,10 @@ def render_agent_line(node, panel_width=AGENT_LINE_DEFAULT_PANEL_WIDTH):
 
 
 def render_activity_panel(
-    tree, panel_width=AGENT_LINE_DEFAULT_PANEL_WIDTH, max_rows=ACTIVITY_PANEL_MAX_ROWS
+    tree,
+    panel_width=AGENT_LINE_DEFAULT_PANEL_WIDTH,
+    max_rows=ACTIVITY_PANEL_MAX_ROWS,
+    unavailable_reason=None,
 ):
     """Render the full agent activity panel as a list of strings.
 
@@ -247,6 +261,8 @@ def render_activity_panel(
         raise ValueError("max_rows must be >= 1")
 
     if tree is None:
+        if unavailable_reason:
+            return [escape(str(unavailable_reason))]
         return ["(registry unavailable)"]
     if not tree:
         return ["(no active agents)"]
@@ -722,6 +738,16 @@ class UsageRenderer:
         # Status header
         enabled = pm_status.get("enabled", False)
         has_data = pm_status.get("has_data", False)
+
+        shared_error = pm_status.get("shared_data_dir_error")
+        if shared_error:
+            # shared_data_dir is configured but unusable: say so instead of
+            # showing "no data" (or stale per-user data).
+            content.append(
+                Text.from_markup("🎯 Pace Maker: [bold yellow]ERROR[/bold yellow]")
+            )
+            content.append(Text(str(shared_error), style="dim"))
+            return
 
         if not has_data:
             # Pace-maker installed but no data yet
@@ -1318,6 +1344,7 @@ class UsageRenderer:
                     agent_tree,
                     panel_width=full_width,
                     max_rows=ACTIVITY_PANEL_MAX_ROWS,
+                    unavailable_reason=pacemaker_status.get("shared_data_dir_error"),
                 )
             )
             activity_content = Text.from_markup("\n".join(activity_lines))
@@ -1495,7 +1522,10 @@ class UsageRenderer:
                         feedback[: match.start()] + feedback[match.end() :]
                     ).lstrip()
 
-            header = f"{icon} {time_str} {etype}{reviewer_markup} {proj}"
+            header = (
+                f"{icon} {time_str} {escape(str(etype))}{reviewer_markup} "
+                f"{escape(str(proj))}"
+            )
             event_lines.append(header)
             wrap_width = max(available_width - 2, 20)
             styled_lines = _format_feedback_lines(feedback, wrap_width)
