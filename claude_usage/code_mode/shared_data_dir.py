@@ -31,9 +31,10 @@ import re
 import stat
 import threading
 import unicodedata
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 SHARED_DATA_DIR_KEY = "shared_data_dir"
 SANITIZE_DEFAULT_MAX_LEN = 120
@@ -213,6 +214,37 @@ def confirm_same_file(db_path: Path, expected: Optional[FileIdentity]) -> None:
         raise SharedDataDirError(
             f"pace-maker: shared database '{db_path}' was replaced while opening it"
         )
+
+
+SHARED_UMASK = 0o007
+_umask_lock = threading.Lock()
+_umask_depth = 0
+_umask_saved = 0
+
+
+@contextmanager
+def shared_umask() -> Iterator[None]:
+    """Hold umask 007 (refcounted under a lock); restore on the last exit.
+
+    SQLite creates ``-wal``/``-shm`` lazily with the process umask, even for
+    a ``mode=ro`` connection, and only fixes their mode afterwards; with
+    umask 022 another OS user can hit that window. Same design as pace-maker's
+    ``data_dir._umask_scope``: the umask is process-wide, so entries are
+    counted and the original value is restored by the last one out. Keep the
+    scope tight (connect + first query only).
+    """
+    global _umask_depth, _umask_saved
+    with _umask_lock:
+        if _umask_depth == 0:
+            _umask_saved = os.umask(SHARED_UMASK)
+        _umask_depth += 1
+    try:
+        yield
+    finally:
+        with _umask_lock:
+            _umask_depth -= 1
+            if _umask_depth == 0:
+                os.umask(_umask_saved)
 
 
 def sanitize_text(value: Any, max_len: int = SANITIZE_DEFAULT_MAX_LEN) -> str:

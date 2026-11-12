@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,7 +80,24 @@ def _parse_args() -> argparse.Namespace:
             args.db_path, args.untrusted_db = _default_db_path()
         except SharedDataDirError as exc:
             p.error(str(exc))
+    else:
+        args.untrusted_db = _is_in_shared_dir(args.db_path)
     return args
+
+
+def _is_in_shared_dir(db_path: str) -> bool:
+    """True if an explicit --db-path lies directly in the configured shared dir.
+
+    An invalid shared_data_dir setting is ignored here: the user chose the
+    path explicitly, so it is simply treated as an ordinary file.
+    """
+    pm_dir = Path(os.path.expanduser("~/.claude-pace-maker"))
+    try:
+        monitoring_dir = resolve_monitoring_dir(pm_dir)
+    except SharedDataDirError:
+        return False
+    parent = Path(os.path.abspath(os.path.expanduser(db_path))).parent
+    return monitoring_dir != pm_dir and parent == monitoring_dir
 
 
 def _default_db_path() -> Tuple[str, bool]:
@@ -116,7 +134,7 @@ def _load_events(args) -> tuple:
         snapshots = load_snapshots(
             args.db_path, untrusted=getattr(args, "untrusted_db", False)
         )
-    except OSError as exc:
+    except (OSError, sqlite3.Error) as exc:
         print(f"ERROR: Cannot read {args.db_path}: {exc}", file=sys.stderr)
         sys.exit(1)
     if not snapshots:

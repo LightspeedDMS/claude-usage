@@ -62,6 +62,6 @@ class TestDrainKeyQueuePanel:
 
 
 class TestVersionBump:
-    def test_version_is_2_20_1(self):
+    def test_version_is_2_20_2(self):
         from claude_usage import __version__
-        assert __version__ == "2.20.1"
+        assert __version__ == "2.20.2"

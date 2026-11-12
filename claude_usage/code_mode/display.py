@@ -1,5 +1,6 @@
 """UI rendering for Code mode usage monitor"""
 
+import logging
 import re
 import textwrap
 import time
@@ -227,9 +228,10 @@ def render_agent_line(node, panel_width=AGENT_LINE_DEFAULT_PANEL_WIDTH):
 
     # Names and targets come from databases other OS users may write: escape
     # Rich markup so they cannot inject tags or raise MarkupError.
-    line = escape(f"{prefix:<{ACTIVITY_PANEL_FIXED_PREFIX}}{body}")
+    dimmed = node.get("status") == "ended_visible"
+    line = _escape_piece(f"{prefix:<{ACTIVITY_PANEL_FIXED_PREFIX}}{body}", dimmed)
 
-    if node.get("status") == "ended_visible":
+    if dimmed:
         line = f"[dim]{line}[/dim]"
 
     return line
@@ -288,18 +290,44 @@ def render_activity_panel(
     return lines
 
 
+_MD_TOKEN_RE = re.compile(r"\*\*(.+?)\*\*|`([^`]+)`")
+
+
+def _escape_piece(piece, before_tag):
+    """Escape ``piece`` so Rich renders it literally.
+
+    Trailing backslashes are counted on the raw piece and emitted by hand so
+    the result does not depend on how a given rich version treats a
+    backslash at the end of the string: when a markup tag we insert follows,
+    each of the N backslashes is doubled (2N) so they stay literal and the
+    tag stays real; otherwise they are emitted as they are.
+    """
+    trailing = len(piece) - len(piece.rstrip("\\"))
+    body = piece[: len(piece) - trailing]
+    # Tag-looking brackets are escaped by rich (with their backslashes
+    # doubled). Note: rich >= 15 also drops one backslash in front of a
+    # bracket that is not tag-like; that is cosmetic and cannot raise.
+    return escape(body) + "\\" * (trailing * (2 if before_tag else 1))
+
+
 def _md_to_rich(text):
-    """Convert basic markdown formatting to Rich markup for event feed."""
-    # Escape literal brackets so Rich doesn't misinterpret them. rich's
-    # escape() also doubles backslashes that precede a bracket; a plain
-    # replace("[", "\\[") turned an attacker-supplied "\[/]" into "\\[/]",
-    # i.e. a real closing tag.
-    text = escape(text)
-    # Bold: **text** → [bold]text[/bold]
-    text = re.sub(r"\*\*(.+?)\*\*", r"[bold]\1[/bold]", text)
-    # Inline code: `text` → [cyan]text[/cyan]
-    text = re.sub(r"`([^`]+)`", r"[cyan]\1[/cyan]", text)
-    return text
+    """Convert basic markdown formatting to Rich markup for event feed.
+
+    Tokenize first, then escape each piece: escaping the whole text before
+    inserting tags let a backslash in the (attacker-controlled) text escape
+    the tag we insert ("\\`x`" -> "\\[cyan]x[/cyan]" -> MarkupError).
+    """
+    out = []
+    pos = 0
+    for match in _MD_TOKEN_RE.finditer(text):
+        out.append(_escape_piece(text[pos : match.start()], before_tag=True))
+        if match.group(1) is not None:
+            out.append(f"[bold]{_escape_piece(match.group(1), True)}[/bold]")
+        else:
+            out.append(f"[cyan]{_escape_piece(match.group(2), True)}[/cyan]")
+        pos = match.end()
+    out.append(_escape_piece(text[pos:], before_tag=False))
+    return "".join(out)
 
 
 def _format_feedback_lines(feedback, wrap_width):
@@ -321,7 +349,7 @@ def _format_feedback_lines(feedback, wrap_width):
             continue
 
         if in_code_block:
-            escaped = escape(stripped)
+            escaped = _escape_piece(stripped, before_tag=True)
             lines.append(f"  [dim cyan]{escaped}[/dim cyan]")
             continue
 
@@ -1578,7 +1606,9 @@ class UsageRenderer:
         )
         output_lines.append(f"[dim]{footer}[/dim]")
 
-        return Text.from_markup("\n".join(output_lines))
+        # Parse line by line: a markup tag must never span two lines (hostile
+        # feedback split by wrapping could otherwise form one: "[x" + "\n]").
+        return Text("\n").join(Text.from_markup(line) for line in output_lines)
 
     # Layout constants for two-column event feed
     LEFT_COL_WIDTH = 50
@@ -1621,12 +1651,20 @@ class UsageRenderer:
         right_width = terminal_width - self.LEFT_COL_WIDTH - 3
         right_width = max(right_width, 20)
 
-        event_feed = self.render_event_feed(
-            events,
-            available_width=right_width,
-            visible_lines=visible_lines,
-            scroll_offset=scroll_offset,
-        )
+        try:
+            event_feed = self.render_event_feed(
+                events,
+                available_width=right_width,
+                visible_lines=visible_lines,
+                scroll_offset=scroll_offset,
+            )
+        except Exception as exc:  # noqa: BLE001 - events come from a shared DB
+            # A malformed event degrades the feed column only, never the
+            # whole screen. debug level: stderr would corrupt the Live view.
+            logging.debug("Event feed render failed: %s", exc, exc_info=True)
+            event_feed = Text(
+                f"Event feed error: {type(exc).__name__}: {exc}", style="red"
+            )
 
         grid = Table.grid(padding=(0, 1))
         grid.add_column("main", width=self.LEFT_COL_WIDTH)

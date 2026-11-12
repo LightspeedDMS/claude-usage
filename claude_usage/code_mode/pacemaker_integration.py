@@ -6,6 +6,8 @@ in the usage monitor without requiring pace-maker to be installed.
 
 import json
 import logging
+import os
+import pathlib
 import re
 import sqlite3
 from pathlib import Path
@@ -21,6 +23,7 @@ from .shared_data_dir import (
     current_os_user,
     ensure_regular_db,
     resolve_monitoring_dir,
+    shared_umask,
     sanitize_multiline_text,
     sanitize_text,
 )
@@ -231,7 +234,12 @@ class PaceMakerReader:
 
     @db_path.setter
     def db_path(self, value) -> None:
-        self._db_path_override = value
+        # os.fspath raises TypeError for objects that are not path-like
+        # (a mock would otherwise become a stray SQLite file named after it).
+        if value is None or isinstance(value, pathlib.Path):
+            self._db_path_override = value
+        else:
+            self._db_path_override = pathlib.Path(os.fspath(value))
 
     def _checked_monitoring_file(self, filename: str) -> Path:
         """Path of a monitoring DB; raises SharedDataDirError if unusable."""
@@ -309,13 +317,16 @@ class PaceMakerReader:
         if monitoring_dir != self.pm_dir and path.parent == monitoring_dir:
             identity = ensure_regular_db(path)
             uri = "file:" + quote(str(path)) + "?mode=ro"
-            conn = sqlite3.connect(uri, timeout=DB_TIMEOUT, uri=True)
-            try:
-                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
-                confirm_same_file(path, identity)
-            except (sqlite3.Error, SharedDataDirError):
-                conn.close()
-                raise
+            # -wal/-shm are created (group-writable thanks to the umask) by
+            # the connect + first query even for a read-only connection.
+            with shared_umask():
+                conn = sqlite3.connect(uri, timeout=DB_TIMEOUT, uri=True)
+                try:
+                    conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+                    confirm_same_file(path, identity)
+                except (sqlite3.Error, SharedDataDirError):
+                    conn.close()
+                    raise
             return conn
         conn = sqlite3.connect(str(path), timeout=DB_TIMEOUT)
         try:

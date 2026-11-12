@@ -12,6 +12,7 @@ from claude_usage.code_mode.shared_data_dir import (
     SharedDataDirError,
     confirm_same_file,
     ensure_regular_db,
+    shared_umask,
 )
 
 # Feature column layout: 4 token types x 3 model families = 12 features
@@ -156,13 +157,14 @@ def open_untrusted_db(db_path: str) -> sqlite3.Connection:
     identity = ensure_regular_db(path)
     if identity is None:
         raise FileNotFoundError(f"database not found: {db_path}")
-    conn = sqlite3.connect("file:" + quote(db_path) + "?mode=ro", uri=True)
-    try:
-        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
-        confirm_same_file(path, identity)
-    except (sqlite3.Error, SharedDataDirError):
-        conn.close()
-        raise
+    with shared_umask():  # -wal/-shm get created group-writable
+        conn = sqlite3.connect("file:" + quote(db_path) + "?mode=ro", uri=True)
+        try:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            confirm_same_file(path, identity)
+        except (sqlite3.Error, SharedDataDirError):
+            conn.close()
+            raise
     return conn
 
 

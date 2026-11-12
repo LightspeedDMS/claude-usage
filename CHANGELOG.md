@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.20.2] - 2026-11-12
+
+Re-review fixes for the shared data dir support (#11).
+
+### Fixed
+- **Governance feedback could still raise `MarkupError` (H2).** `_md_to_rich` escaped the whole text first and then inserted `[bold]`/`[cyan]` tags, so a backslash before a marker (`` \`x` ``, `a \**b**`) escaped the inserted tag. It now tokenizes first and escapes each piece (`_escape_piece`), counting trailing backslashes itself so the result does not depend on the rich version; the code-fence branch and the activity panel's dimmed lines use the same rule. A seeded 100k-string fuzz over `[]/\*`ab #@\n` gives 0 errors.
+- **A markup tag could span two feed lines.** The event feed joined its lines and parsed them as one markup string, so hostile feedback wrapped as `[x` / `]` formed a tag. Lines are now parsed one by one.
+- **One bad event no longer blanks the whole screen.** `render_with_event_feed` degrades only the feed column to an "Event feed error" line; `_safe_get_display` remains the last resort.
+
+### Changed
+- `PaceMakerReader.db_path` setter accepts `None`, `Path` or path-like values (`os.fspath`) and raises `TypeError` otherwise, so a non-path can no longer become a stray SQLite file.
+- `token_cost_analyzer` exits cleanly on `sqlite3.Error` too, and treats an explicit `--db-path` located directly in the configured shared dir as untrusted (read-only, symlinks refused).
+- Shared read-only opens (monitor and token analyzer) run connect plus first query under a refcounted `umask(0o007)` scope (`shared_umask`, like pace-maker's `_umask_scope`), because SQLite creates `-wal`/`-shm` even for `mode=ro`. The shared dir therefore still needs setgid plus a group-rw default ACL (see `CLAUDE.md`).
+
 ## [2.20.1] - 2026-11-12
 
 Code-review fixes for the shared data dir support (#11).
