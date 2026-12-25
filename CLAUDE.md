@@ -90,6 +90,15 @@ Hook Model field color-coding handles both subscription and PAYG Codex billing:
 
 The `codex_limit_id` and `codex_plan_type` fields are read from pace-maker's `codex_usage` SQLite table via `pacemaker_integration.py`.
 
+A Hook Model value that does not fit beside its label gets its own right-aligned line (`render_bottom_section`); it is external text and is escaped.
+
+---
+
+## Per-Model Limits and Model Families (issue #12)
+
+- `code_mode/model_limits.py::model_limits()` turns both API shapes (`limits[]` entries of kind `weekly_scoped`, and `seven_day_opus`/`seven_day_sonnet`) into the rendered rows; never hardcode a model list. A usage key the renderer needs must also be in the key tuple of `monitor.py::_refresh_from_model`, or the API-cache path drops it.
+- `token_cost_analyzer`: `core.py::MODEL_FAMILIES` sizes every feature column and report row (append only). A new family also needs an `API_PRICING` entry (keep equal to pace-maker's `API_PRICING`) and, if wanted, a row in `regression.py::_RATIO_PAIRS`.
+
 ---
 
 ## Reviewer Tags in Governance Event Feed

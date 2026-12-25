@@ -10,6 +10,8 @@ from .core import (
     _COL_CACHE_READ,
     _COL_CACHE_CREATE,
     _FAMILY_OFFSET,
+    MODEL_FAMILIES,
+    N_FEATURES,
     NEAR_ZERO,
 )
 
@@ -80,13 +82,13 @@ def format_raw_results(
     r2_7d: float,
     meta: Dict,
 ) -> str:
-    """Format 12-feature (raw mode) results."""
+    """Format raw mode (one feature per family and token type) results."""
     ds, de = meta.get("date_range", ("?", "?"))
     tier = meta.get("tier", "unknown")
     total = meta.get("total_tokens", 0)
 
     lines = [
-        f"=== Claude Token Cost Analysis (Raw 12-Feature) — Tier: {tier} ===",
+        f"=== Claude Token Cost Analysis (Raw {N_FEATURES}-Feature) — Tier: {tier} ===",
         f"Data: {ds} to {de}",
         f"Intervals: {meta.get('n_intervals_5h', 0):,} (5h) / {meta.get('n_intervals_7d', 0):,} (7d)",
         f"Total tokens: {total / 1_000_000:.1f}M",
@@ -122,7 +124,7 @@ def _weighted_window_block(label: str, coeffs: np.ndarray, r2: float, n: int) ->
 
     lines.append(f"  R\u00b2 = {r2:.3f} ({_r2_label(r2)})")
 
-    names = ["Total", "Opus", "Sonnet", "Haiku"]
+    names = ["Total"] + [family.capitalize() for family in MODEL_FAMILIES]
     for i, name in enumerate(names):
         c = coeffs[i] if i < len(coeffs) else 0
         if c > NEAR_ZERO:
@@ -138,24 +140,27 @@ def _weighted_window_block(label: str, coeffs: np.ndarray, r2: float, n: int) ->
     return "\n".join(lines)
 
 
+_RATIO_PAIRS = (
+    ("opus", "sonnet", "API=5.0x"),
+    ("sonnet", "haiku", "API=3.75x"),
+    ("fable", "sonnet", "API=2.67x, cache read 0.67x"),
+)
+
+
 def _cross_validation_block(coeffs_5h: np.ndarray, coeffs_7d: np.ndarray) -> str:
     """Cross-validate per-model ratios against API pricing."""
     lines = ["--- Cross-Validation: Subscription vs API pricing ---"]
 
     for label, coeffs in [("5h", coeffs_5h), ("7d", coeffs_7d)]:
-        opus_c = coeffs[1] if len(coeffs) > 1 else 0
-        sonnet_c = coeffs[2] if len(coeffs) > 2 else 0
-        haiku_c = coeffs[3] if len(coeffs) > 3 else 0
-
+        per_family = dict(zip(MODEL_FAMILIES, coeffs[1:]))
         lines.append(f"  [{label}] Per-model coeff ratios:")
-        if sonnet_c > NEAR_ZERO and opus_c > NEAR_ZERO:
-            lines.append(f"    Opus/Sonnet:  {opus_c / sonnet_c:.2f}x  (API=5.0x)")
-        else:
-            lines.append("    Opus/Sonnet:  insufficient data")
-        if haiku_c > NEAR_ZERO and sonnet_c > NEAR_ZERO:
-            lines.append(f"    Sonnet/Haiku: {sonnet_c / haiku_c:.2f}x  (API=3.75x)")
-        else:
-            lines.append("    Sonnet/Haiku: insufficient data")
+        for top, bottom, reference in _RATIO_PAIRS:
+            name = f"{top.capitalize()}/{bottom.capitalize()}:"
+            num, den = per_family.get(top, 0), per_family.get(bottom, 0)
+            if num > NEAR_ZERO and den > NEAR_ZERO:
+                lines.append(f"    {name:<13} {num / den:.2f}x  ({reference})")
+            else:
+                lines.append(f"    {name:<13} insufficient data")
 
     return "\n".join(lines)
 

@@ -16,7 +16,7 @@ This tool monitors Claude account usage through multiple APIs, displaying real-t
   - Rate Limit Tier: Displays your current rate limit tier
   - Progress Bars: Visual representation of usage percentage with color coding
   - Multiple Rate Limits: Shows 5-hour and 7-day limits when active
-  - Model-Specific Limits: Display 7-day Sonnet and Opus usage separately
+  - Model-Specific Limits: Display a 7-day bar for every model the API reports a weekly limit for
   - Reset Timer: Countdown to next rate limit reset
   - Pace-Maker Integration: Displays throttling status, tempo tracking, blockage statistics, and stale data warnings when Claude Pace Maker installed
 - **Console Mode**:
@@ -231,7 +231,16 @@ anthropic-version: 2023-06-01
   },
   "seven_day": null,
   "seven_day_oauth_apps": null,
-  "seven_day_opus": null
+  "seven_day_opus": null,
+  "limits": [
+    {
+      "kind": "weekly_scoped",
+      "percent": 12,
+      "percent_precise": 12.4,
+      "resets_at": "2025-11-18T04:00:00+00:00",
+      "scope": {"model": {"display_name": "Example Model"}}
+    }
+  ]
 }
 ```
 
@@ -322,6 +331,7 @@ Optional integration with [Claude Pace Maker](https://github.com/LightspeedDMS/c
 **Codex Hook Model Display:**
 - Subscription mode: Color-coded by usage (green/yellow/orange/red)
 - PAYG mode (`limit_id="premium"`): Displayed in cyan
+- A model ID too long to sit beside the label is shown on its own line below it
 
 **Governance Event Feed Reviewer Tags:**
 - `[Codex]` (yellow), `[SDK]` (green), `[Gem]` (cyan) — extracted from `[REVIEWER:xxx]` tags in event feedback

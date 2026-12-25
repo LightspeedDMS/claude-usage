@@ -153,6 +153,7 @@ class CodeMonitor:
                                 "seven_day_oauth_apps",
                                 "seven_day_cowork",
                                 "extra_usage",
+                                "limits",
                             ):
                                 if raw.get(key) is not None:
                                     self.last_usage[key] = raw[key]

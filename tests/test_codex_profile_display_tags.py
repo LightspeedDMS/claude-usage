@@ -43,13 +43,13 @@ def _resolve_tag(reviewer_id: str):
 class TestCodexProfileTagResolution:
     """codex-<profile> reviewer labels must resolve to [Codex]/yellow."""
 
-    def test_codex_beast_resolves_to_codex_tag(self):
-        tag = _resolve_tag("codex-beast")
+    def test_codex_sample_resolves_to_codex_tag(self):
+        tag = _resolve_tag("codex-sample")
         assert tag is not None
         assert tag[0] == "[Codex]"
 
-    def test_codex_beast_color_is_yellow(self):
-        tag = _resolve_tag("codex-beast")
+    def test_codex_sample_color_is_yellow(self):
+        tag = _resolve_tag("codex-sample")
         assert tag is not None
         assert tag[1] == "yellow"
 
@@ -105,9 +105,9 @@ class TestProductionGetReviewerTagInfo:
         result = get_reviewer_tag_info("codex-gpt5")
         assert result == ("[Codex]", "yellow")
 
-    def test_codex_beast_returns_codex_tag(self):
-        """codex-beast (dynamic profile) must return [Codex]/yellow."""
-        result = get_reviewer_tag_info("codex-beast")
+    def test_codex_sample_returns_codex_tag(self):
+        """codex-sample (dynamic profile) must return [Codex]/yellow."""
+        result = get_reviewer_tag_info("codex-sample")
         assert result == ("[Codex]", "yellow")
 
     def test_codex_pro_returns_codex_tag(self):
@@ -146,14 +146,14 @@ class TestCodexTagOrdering:
             "do not remove it and rely solely on the codex- prefix rule."
         )
 
-    def test_codex_beast_not_in_dict_uses_prefix_fallback(self):
-        """codex-beast must NOT have its own REVIEWER_TAGS entry (uses prefix rule)."""
-        assert "codex-beast" not in REVIEWER_TAGS, (
-            "codex-beast should not be a static entry — it is handled by the prefix rule"
+    def test_codex_sample_not_in_dict_uses_prefix_fallback(self):
+        """codex-sample must NOT have its own REVIEWER_TAGS entry (uses prefix rule)."""
+        assert "codex-sample" not in REVIEWER_TAGS, (
+            "codex-sample should not be a static entry — it is handled by the prefix rule"
         )
 
     def test_both_produce_same_tag(self):
-        """codex-gpt5 (exact) and codex-beast (prefix) must produce identical tags."""
+        """codex-gpt5 (exact) and codex-sample (prefix) must produce identical tags."""
         exact = _resolve_tag("codex-gpt5")
-        prefix = _resolve_tag("codex-beast")
+        prefix = _resolve_tag("codex-sample")
         assert exact == prefix == ("[Codex]", "yellow")

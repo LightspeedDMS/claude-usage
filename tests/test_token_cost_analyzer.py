@@ -19,10 +19,20 @@ from datetime import datetime, timezone
 import pytest
 
 # The module under test — will fail import until implementation exists
+from claude_usage.tools.token_cost_analyzer import main
 from claude_usage.tools.token_cost_analyzer.core import (
+    API_PRICING,
+    FEATURE_NAMES,
+    N_FEATURES,
     classify_model,
+    compute_weighted_cost,
     parse_transcript_file,
     parse_transcript_timestamp,
+)
+from claude_usage.tools.token_cost_analyzer.intervals import build_weighted_intervals
+from claude_usage.tools.token_cost_analyzer.regression import (
+    format_raw_results,
+    format_weighted_results,
 )
 
 
@@ -301,11 +311,11 @@ class TestBuildIntervals:
         assert X_5h[0, 0] == pytest.approx(1.0)  # opus_input col 0
         assert X_5h[0, 5] == pytest.approx(1.0)  # sonnet_output col 5
 
-    def test_feature_matrix_has_12_columns(self):
+    def test_feature_matrix_has_16_columns(self):
         snapshots = [(1000, 10.0, 5.0), (2000, 11.0, 5.5)]
         events = [_make_event(1500, "haiku", 500_000, 200_000)]
         X_5h, y_5h, X_7d, y_7d = build_intervals(snapshots, events)
-        assert X_5h.shape[1] == 12
+        assert X_5h.shape[1] == 16
 
     def test_tokens_scaled_to_millions(self):
         snapshots = [(1000, 10.0, 5.0), (2000, 11.0, 5.5)]
@@ -381,7 +391,7 @@ class TestR2Label:
 
 class TestFormatResults:
     def _make_coeffs(self, opus_inp=0.042, opus_out=0.213, sonnet_out=0.043):
-        coeffs = np.zeros(12)
+        coeffs = np.zeros(N_FEATURES)
         coeffs[0] = opus_inp  # opus_input
         coeffs[1] = opus_out  # opus_output
         coeffs[5] = sonnet_out  # sonnet_output
@@ -413,7 +423,7 @@ class TestFormatResults:
         assert "R" in result and "0.87" in result
 
     def test_zero_denominator_ratio_shows_na(self):
-        coeffs = np.zeros(12)
+        coeffs = np.zeros(N_FEATURES)
         result = format_results(coeffs, coeffs, 0.5, 0.4, self._make_meta())
         assert "N/A" in result
 
@@ -766,3 +776,100 @@ class TestEdgeCaseCoverage:
             collect_all_token_events(d, verbose=True)
             captured = capsys.readouterr()
             assert "Total files scanned" in captured.err
+
+
+def _price(input_, output, cache_read, cache_create):
+    return {
+        "input": input_,
+        "output": output,
+        "cache_read": cache_read,
+        "cache_create": cache_create,
+    }
+
+
+class TestFableFamily:
+    def test_fable_ids_are_classified(self):
+        assert classify_model("claude-fable-5-2") == "fable"
+        assert classify_model("CLAUDE-FABLE-5") == "fable"
+
+    def test_fable_has_list_price_and_others_are_unchanged(self):
+        assert API_PRICING == {
+            "opus": _price(15.0, 75.0, 1.50, 18.75),
+            "sonnet": _price(3.0, 15.0, 0.30, 3.75),
+            "haiku": _price(0.80, 4.0, 0.08, 1.00),
+            "fable": _price(8.0, 40.0, 0.20, 10.0),
+        }
+        event = _make_event(1, "fable", 10**6, 10**6, cr=10**6, cc=10**6)
+        assert compute_weighted_cost([event])[0]["api_cost"] == pytest.approx(58.2)
+
+    def test_fable_takes_the_last_raw_columns(self):
+        snapshots = [(1000, 10.0, 5.0), (2000, 11.0, 5.5)]
+        events = [_make_event(1500, "fable", 10**6, 2 * 10**6, 3 * 10**6, 4 * 10**6)]
+        X_5h = build_intervals(snapshots, events)[0]
+        assert FEATURE_NAMES[12:] == [
+            "fable_input",
+            "fable_output",
+            "fable_cache_read",
+            "fable_cache_create",
+        ]
+        assert X_5h[0].tolist() == [0.0] * 12 + [1.0, 2.0, 3.0, 4.0]
+
+    def test_fable_has_its_own_weighted_column(self):
+        snapshots = [(3600, 10.0, 5.0), (3700, 11.0, 5.5)]
+        events = [{**_make_event(3650, "fable", 0, 0), "api_cost": 2.5}]
+        X_5h, _, X_7d, _ = build_weighted_intervals(snapshots, events)
+        assert X_5h.tolist() == X_7d.tolist() == [[2.5, 0.0, 0.0, 0.0, 2.5]]
+        assert build_weighted_intervals(snapshots[:1], events)[0].shape == (0, 5)
+
+    def test_reports_have_a_fable_row(self):
+        meta = {"n_intervals_5h": 30, "n_intervals_7d": 30}
+        raw = np.zeros(N_FEATURES)
+        raw[13] = 0.4321
+        text = format_raw_results(raw, raw, 0.9, 0.9, meta)
+        (row,) = [ln for ln in text.splitlines()[:12] if ln.startswith("  Fable")]
+        assert "0.4321" in row
+
+        weighted = np.array([0.1, 0.2, 0.1, 0.05, 0.3])
+        text = format_weighted_results(weighted, weighted, 0.9, 0.9, meta)
+        assert "Fable    $1 API-equiv = 0.3000% utilization" in text
+        assert "Fable/Sonnet: 3.00x  (API=2.67x, cache read 0.67x)" in text
+
+    def test_cli_json_export_covers_fable(self, tmp_path, capsys, monkeypatch):
+        db = tmp_path / "usage.db"
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "CREATE TABLE usage_snapshots "
+                "(timestamp INTEGER, five_hour_util REAL, seven_day_util REAL)"
+            )
+            conn.executemany(
+                "INSERT INTO usage_snapshots VALUES (?,?,?)",
+                [(1767225600, 10.0, 5.0), (1767225700, 12.0, 6.0)],
+            )
+        conn.close()
+        entry = {
+            "timestamp": "2026-01-01T00:00:50Z",
+            "message": {
+                "model": "claude-fable-5-2",
+                "usage": {"input_tokens": 0, "output_tokens": 50_000},
+            },
+        }
+        (tmp_path / "s.jsonl").write_text(json.dumps(entry) + "\n")
+        monkeypatch.setattr(
+            "sys.argv",
+            ["x", "--db-path", str(db), "--transcripts-dir", str(tmp_path)]
+            + ["--min-intervals", "1", "--output-json", "--tier", "20x"],
+        )
+
+        main()
+
+        result = json.loads(capsys.readouterr().out)
+        assert result["feature_names"] == [
+            "total_api_cost",
+            "opus_cost",
+            "sonnet_cost",
+            "haiku_cost",
+            "fable_cost",
+        ]
+        coefficients = result["five_hour"]["coefficients"]
+        assert coefficients[4] == pytest.approx(coefficients[0])
+        assert coefficients[0] + coefficients[4] == pytest.approx(1.0)

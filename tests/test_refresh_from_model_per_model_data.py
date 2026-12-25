@@ -15,11 +15,22 @@ These tests are written FIRST (TDD red phase) and fail until the fix lands.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock, patch
 
+import pytest
+from rich.text import Text
+
 # Add claude-usage src to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from claude_usage.code_mode.display import UsageRenderer
+from tests.viz_regression_helpers import (
+    _future_iso,
+    _make_scoped_limit,
+    _render_to_str,
+)
 
 # Add pace-maker src to path so UsageModel is importable
 _PM_SRC = Path(__file__).parent.parent.parent / "claude-pace-maker" / "src"
@@ -130,6 +141,40 @@ def _store_api_response_with_per_model(
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["api_cache", "direct_fetch"])
+def test_scoped_limit_rendered_through_both_refresh_paths(tmp_path, path):
+    pm_dir = _make_pm_dir(tmp_path)
+    _write_config(pm_dir)
+    response = {
+        "five_hour": {"utilization": 40.0, "resets_at": _future_iso(2)},
+        "seven_day": {"utilization": 30.0, "resets_at": _future_iso(48)},
+        "limits": [_make_scoped_limit("Quokka", percent_precise=23.0)],
+    }
+    monitor = _make_monitor(pm_dir)
+
+    if path == "api_cache":
+        _make_usage_model(str(pm_dir / "usage.db")).store_api_response(response)
+        assert monitor._refresh_from_model() is True
+    else:
+        monitor.credentials_path = tmp_path / "credentials.json"
+        monitor.oauth_manager = SimpleNamespace(
+            load_credentials=lambda: ({"accessToken": "EXAMPLE_TOKEN"}, None),
+            is_token_expired=lambda credentials: False,
+            get_auth_headers=lambda credentials: {},
+        )
+        monitor.api_client = SimpleNamespace(
+            fetch_usage=lambda headers: (response, None),
+            fetch_profile=lambda headers: (None, None, None, None),
+        )
+        monitor.pacemaker_reader.is_installed = lambda: False
+        assert monitor.fetch_usage() is True
+
+    panel = UsageRenderer().render(None, monitor.last_usage, None, None)
+    rows = Text.from_ansi(_render_to_str(panel)).plain.splitlines()
+    (row,) = [r.rstrip() for r in rows if r.startswith("7-Day Quokka:")]
+    assert row.endswith("23%")
 
 
 class TestRefreshFromModelPerModelData:

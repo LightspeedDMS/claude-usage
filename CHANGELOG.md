@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.21.0] - 2026-12-25
+
+Support for new models (#12).
+
+### Added
+- **Every model-scoped weekly limit is shown.** Each `limits` entry of kind `weekly_scoped` renders as a 7-day bar named from the API's `display_name`, on both refresh paths, so a new model needs no code change. The older `seven_day_opus` / `seven_day_sonnet` fields still render; a model present in both shapes is shown once. Malformed entries are skipped and long names are truncated. (`model_limits.py`, `display.py`, `monitor.py`)
+- **Fable in `token_cost_analyzer`.** A fourth model family with list prices (input $8.00, output $40.00, cache read $0.20, cache create $10.00 per MTok). Raw mode now has 16 features, weighted mode adds a `fable_cost` column (also in `--output-json`), and the reports add Fable rows and a Fable/Sonnet ratio.
+
+### Fixed
+- **Long Hook Model IDs were wrapped or cut.** An ID that does not fit beside the label now gets its own right-aligned line, and the ID is markup-escaped.
+
+### Changed
+- Test fixtures use a neutral Codex profile name.
+
 ## [2.20.3] - 2026-11-12
 
 ### Fixed

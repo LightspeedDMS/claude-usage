@@ -63,7 +63,7 @@ class ClaudeUsageMonitor:
         return self.mode
 
 
-__version__ = "2.20.3"
+__version__ = "2.21.0"
 __author__ = "jsbattig"
 __license__ = "MIT"
 

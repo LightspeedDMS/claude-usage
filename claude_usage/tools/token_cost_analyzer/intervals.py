@@ -6,7 +6,9 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from .core import (
+    MODEL_FAMILIES,
     N_FEATURES,
+    WEIGHTED_FEATURE_NAMES,
     _COL_INPUT,
     _COL_OUTPUT,
     _COL_CACHE_READ,
@@ -56,7 +58,7 @@ def build_intervals(
     snapshots: List[Tuple[int, float, float]],
     token_events: List[Dict],
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build 12-feature regression matrices from consecutive snapshot pairs."""
+    """Build raw (FEATURE_NAMES) matrices from consecutive snapshot pairs."""
     if len(snapshots) < 2:
         empty = np.zeros((0, N_FEATURES))
         return empty, np.zeros(0), empty, np.zeros(0)
@@ -110,12 +112,13 @@ def build_weighted_intervals(
     aggregate_hours: int = 1,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
-    Build 4-feature intervals using API-equivalent cost.
+    Build intervals using API-equivalent cost.
 
-    Columns: [total_api_cost, opus_cost, sonnet_cost, haiku_cost]
+    Columns: WEIGHTED_FEATURE_NAMES (total cost, then cost per model family)
     """
+    n_cols = len(WEIGHTED_FEATURE_NAMES)
     if len(snapshots) < 2:
-        empty = np.zeros((0, 4))
+        empty = np.zeros((0, n_cols))
         return empty, np.zeros(0), empty, np.zeros(0)
 
     bucket_seconds = aggregate_hours * 3600
@@ -123,7 +126,7 @@ def build_weighted_intervals(
     sorted_events = sorted(costed_events, key=lambda e: e["timestamp"])
 
     rows_5h, y_5h, rows_7d, y_7d = [], [], [], []
-    model_idx = {"opus": 1, "sonnet": 2, "haiku": 3}
+    model_idx = {family: i for i, family in enumerate(MODEL_FAMILIES, start=1)}
     event_idx = 0
     n_events = len(sorted_events)
 
@@ -145,7 +148,7 @@ def build_weighted_intervals(
                 event_idx += 1
             continue
 
-        costs = np.zeros(4)
+        costs = np.zeros(n_cols)
         local_idx = event_idx
         while local_idx < n_events and sorted_events[local_idx]["timestamp"] < t_end:
             ev = sorted_events[local_idx]
@@ -166,4 +169,4 @@ def build_weighted_intervals(
             rows_7d.append(costs.copy())
             y_7d.append(d7)
 
-    return _to_arrays(rows_5h, y_5h, 4) + _to_arrays(rows_7d, y_7d, 4)
+    return _to_arrays(rows_5h, y_5h, n_cols) + _to_arrays(rows_7d, y_7d, n_cols)

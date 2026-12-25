@@ -19,6 +19,7 @@ from claude_usage.code_mode.shared_data_dir import (
 
 from .core import (
     N_FEATURES,
+    WEIGHTED_FEATURE_NAMES,
     collect_all_token_events,
     compute_weighted_cost,
     load_snapshots,
@@ -57,7 +58,7 @@ def _parse_args() -> argparse.Namespace:
         "--mode",
         choices=["weighted", "raw", "both"],
         default="weighted",
-        help="weighted (API pricing collapse), raw (12-feature), or both",
+        help="weighted (API pricing collapse), raw (per family and token type), or both",
     )
     p.add_argument(
         "--tier",
@@ -165,7 +166,7 @@ def _date_range(events):
 
 
 def _run_raw(args, snapshots, events):
-    """Run 12-feature raw regression."""
+    """Run raw (per-feature) regression."""
     print("Building raw intervals...", file=sys.stderr)
     X5, y5, X7, y7 = build_intervals(snapshots, events)
     n5, n7 = X5.shape[0], X7.shape[0]
@@ -205,7 +206,7 @@ def _run_weighted(args, snapshots, events):
     )
     n5, n7 = X5.shape[0], X7.shape[0]
 
-    dummy = np.zeros(4)
+    dummy = np.zeros(len(WEIGHTED_FEATURE_NAMES))
     c5, r5 = dummy.copy(), 0.0
     c7, r7 = dummy.copy(), 0.0
 
@@ -234,12 +235,7 @@ def _run_weighted(args, snapshots, events):
                     "tier": args.tier,
                     "five_hour": {"coefficients": c5.tolist(), "r2": r5},
                     "seven_day": {"coefficients": c7.tolist(), "r2": r7},
-                    "feature_names": [
-                        "total_api_cost",
-                        "opus_cost",
-                        "sonnet_cost",
-                        "haiku_cost",
-                    ],
+                    "feature_names": WEIGHTED_FEATURE_NAMES,
                     "metadata": {**meta, "date_range": list(meta["date_range"])},
                 },
                 indent=2,

@@ -7,6 +7,8 @@ Output is inspected by rendering to a captured string via Console.
 
 from __future__ import annotations
 
+import pytest
+from rich.cells import cell_len
 from rich.console import Group
 from rich.text import Text
 
@@ -16,6 +18,7 @@ from tests.viz_regression_helpers import (
     _future_iso,
     _make_pacemaker_status,
     _make_profile,
+    _make_scoped_limit,
     _make_usage,
     _past_iso,
     _render_to_str,
@@ -534,3 +537,132 @@ class TestRendererRenderEdgeCases:
         usage["seven_day_opus"] = {"utilization": 20, "resets_at": _future_iso(24)}
         rendered = _render_to_str(self.r.render(None, usage, None, None))
         assert "Opus" in rendered
+
+
+def _model_rows(limits, width=120, **legacy):
+    usage = {"limits": limits, **legacy}
+    rendered = _render_to_str(UsageRenderer().render(None, usage, None, None), width)
+    return Text.from_ansi(rendered).plain.splitlines()
+
+
+def _bar_rows(lines):
+    return [line.rstrip() for line in lines if line.startswith("7-Day ")]
+
+
+class TestRendererRenderScopedModelLimits:
+    def test_limits_entries_rendered_from_api_names(self):
+        lines = _model_rows(
+            [
+                _make_scoped_limit("Fable", percent_precise=41.6, percent=7),
+                _make_scoped_limit("Quokka 9", percent_precise=3.0),
+            ]
+        )
+        fable, quokka = _bar_rows(lines)
+        assert fable.startswith("7-Day Fable:") and fable.endswith("42%")
+        assert quokka.startswith("7-Day Quokka 9:") and quokka.endswith("3%")
+        assert sum("Resets in: 1d" in line for line in lines) == 2
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            None,
+            "weekly_scoped",
+            {},
+            {**_make_scoped_limit("Other"), "kind": "session"},
+            {**_make_scoped_limit("Other"), "scope": None},
+            {**_make_scoped_limit("Other"), "scope": "model"},
+            {**_make_scoped_limit("Other"), "scope": {"model": None}},
+            {**_make_scoped_limit("Other"), "scope": {"model": "Other"}},
+            _make_scoped_limit(None),
+            _make_scoped_limit(7),
+            _make_scoped_limit(""),
+            _make_scoped_limit(" \x1b[31m\x00 "),
+            _make_scoped_limit("Other", percent_precise=None, percent=None),
+            _make_scoped_limit("Other", percent_precise=True, percent=False),
+            _make_scoped_limit("Other", percent_precise=float("inf"), percent=10**400),
+        ],
+    )
+    def test_malformed_entry_skipped_good_one_kept(self, bad):
+        rows = _bar_rows(_model_rows([bad, _make_scoped_limit("Fable")]))
+        assert len(rows) == 1 and rows[0].startswith("7-Day Fable:")
+
+    @pytest.mark.parametrize("limits", [None, 5, "x", {"kind": "weekly_scoped"}])
+    def test_limits_that_is_not_a_list_renders_nothing(self, limits):
+        assert _bar_rows(_model_rows(limits)) == []
+
+    @pytest.mark.parametrize("precise", [None, True, "55", float("nan")])
+    def test_utilization_falls_back_to_percent(self, precise):
+        entry = _make_scoped_limit("Fable", percent_precise=precise, percent=64)
+        assert _bar_rows(_model_rows([entry]))[0].endswith("64%")
+
+    @pytest.mark.parametrize("resets_at", ["", "garbage", 123, None])
+    def test_bad_resets_at_shows_bar_without_countdown(self, resets_at):
+        entry = {**_make_scoped_limit("Fable"), "resets_at": resets_at}
+        lines = _model_rows([entry])
+        assert len(_bar_rows(lines)) == 1
+        assert not any("Resets" in line or "expired" in line for line in lines)
+
+    @pytest.mark.parametrize(
+        "resets_at", ["2999-01-01T05:00:00Z", "2999-01-01T05:00:00"]
+    )
+    def test_z_and_naive_resets_at_are_read_as_utc(self, resets_at):
+        lines = _model_rows([_make_scoped_limit("Fable", resets_at=resets_at)])
+        assert any("Resets in:" in line for line in lines)
+
+    def test_model_in_both_shapes_rendered_once_from_limits(self):
+        rows = _bar_rows(
+            _model_rows(
+                [_make_scoped_limit("OPUS", percent_precise=71.0)],
+                seven_day_opus={"utilization": 5, "resets_at": _future_iso(24)},
+                seven_day_sonnet={"utilization": 9, "resets_at": _future_iso(24)},
+            )
+        )
+        assert [r.split(":")[0] for r in rows] == ["7-Day Sonnet", "7-Day OPUS"]
+        assert rows[1].endswith("71%")
+
+    @pytest.mark.parametrize(
+        "scoped, legacy, expected",
+        [
+            (_make_scoped_limit("Opus", None, None), {"utilization": 5}, "5%"),
+            (_make_scoped_limit("Opus", 71.0), {"utilization": None}, "71%"),
+            (_make_scoped_limit("Opus", 71.0), "junk", "71%"),
+        ],
+    )
+    def test_unusable_data_in_one_shape_keeps_the_other(self, scoped, legacy, expected):
+        (row,) = _bar_rows(_model_rows([scoped], seven_day_opus=legacy))
+        assert row.startswith("7-Day Opus:") and row.endswith(expected)
+
+    @pytest.mark.parametrize(
+        "name, shown",
+        [
+            ("[/]", "[/]"),
+            ("[bold]", "[bold]"),
+            ("a\\", "a\\"),
+            ("{0}", "{0}"),
+            ("{", "{"),
+            ("\x1b[31mRed\x07", "Red"),
+            ("a\nb", "a b"),
+            ("bad\ud800", "bad"),
+        ],
+    )
+    def test_hostile_display_name_is_shown_literally(self, name, shown):
+        (row,) = _bar_rows(_model_rows([_make_scoped_limit(name)]))
+        assert row.startswith(f"7-Day {shown}:") and row.endswith("12%")
+
+    @pytest.mark.parametrize("name", ["Extraordinarily Long Model 12", "模型" * 20])
+    def test_long_display_name_stays_on_one_line_in_the_left_column(self, name):
+        width = UsageRenderer.LEFT_COL_WIDTH
+        lines = _model_rows([_make_scoped_limit(name)], width=width)
+        (row,) = _bar_rows(lines)
+        assert "…:" in row and row.endswith("12%") and "━" in row
+        assert cell_len(row) <= width
+        assert [line for line in lines if line.strip()][1].startswith("⏰")
+
+    def test_short_name_bar_aligns_with_seven_day_usage(self):
+        lines = _model_rows(
+            [_make_scoped_limit("Fable", percent_precise=100.0)],
+            seven_day={"utilization": 100, "resets_at": _future_iso(48)},
+        )
+        usage_row, fable_row = [line for line in _bar_rows(lines) if "━" in line]
+        assert usage_row.startswith("7-Day Usage:")
+        assert fable_row.index("━") == usage_row.index("━")

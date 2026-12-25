@@ -22,6 +22,9 @@ Rich outputs ANSI escape codes (not color names) when force_terminal=True:
 
 from __future__ import annotations
 
+import pytest
+from rich.text import Text
+
 from claude_usage.code_mode.display import UsageRenderer
 
 from tests.viz_regression_helpers import _make_pacemaker_status, _render_to_str
@@ -223,3 +226,54 @@ class TestPaygBillingMode:
         )
         assert "gpt-5" in rendered
         assert _hook_model_color(rendered, "gpt-5") == ANSI_RED
+
+
+_GPT_MODELS = [
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-luna",
+]
+
+
+def _panel_lines(hook_model):
+    pm = _make_pacemaker_status(hook_model=hook_model)
+    panel = UsageRenderer().render_bottom_section(pm, blockage_stats={"Total": 0})
+    return Text.from_ansi(_render_to_str(panel, width=50)).plain.splitlines()
+
+
+@pytest.mark.parametrize(
+    "hook_model",
+    _GPT_MODELS
+    + [
+        "claude-opus-5-6",
+        "claude-haiku-4-5-20251001",
+        "claude-sonnet-4-5-20250929",
+    ],
+)
+def test_hook_model_complete_on_one_line(hook_model):
+    lines = _panel_lines(hook_model)
+    (row,) = [i for i, line in enumerate(lines) if hook_model in line]
+    value_end = lines[row].index(hook_model) + len(hook_model)
+    assert value_end == max(22, len(hook_model))
+    beside = len("Hook Model: ") + len(hook_model) <= 22
+    assert lines[row if beside else row - 1].startswith("Hook Model:")
+
+    assert any("-" * 21 in line for line in lines)
+    titles = ["Blockages (last", "Langfuse (last", "Secrets (last", "Masked:"]
+    starts = {line.index(t) for t in titles for line in lines if t in line}
+    assert len(starts) == 1, lines
+
+
+@pytest.mark.parametrize("hook_model", _GPT_MODELS)
+def test_new_gpt_models_use_codex_usage_colour(hook_model):
+    rendered = _render_hook_model(hook_model, 96.0, 10.0)
+    assert _hook_model_color(rendered, hook_model) == ANSI_RED
+
+
+@pytest.mark.parametrize("hook_model", ["a[/]b", "[bold]x", "gpt[", "claude\\"])
+def test_hook_model_markup_is_literal(hook_model):
+    assert any(line.startswith("Hook Model:") for line in _panel_lines(hook_model))
+    assert any(hook_model in line for line in _panel_lines(hook_model))

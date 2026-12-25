@@ -53,6 +53,22 @@ def _make_usage(
     }
 
 
+def _make_scoped_limit(
+    display_name,
+    percent_precise=12.0,
+    percent=12,
+    resets_at: str | None = None,
+) -> dict:
+    return {
+        "kind": "weekly_scoped",
+        "group": "weekly",
+        "percent": percent,
+        "percent_precise": percent_precise,
+        "resets_at": resets_at if resets_at is not None else _future_iso(30),
+        "scope": {"model": {"id": None, "display_name": display_name}, "surface": None},
+    }
+
+
 def _make_profile(
     display_name: str = "Alice",
     email: str = "alice@example.com",

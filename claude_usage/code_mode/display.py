@@ -5,11 +5,14 @@ import re
 import textwrap
 import time
 from datetime import datetime, timezone
+from rich.cells import cell_len, set_cell_size
 from rich.markup import escape
 from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 from rich.text import Text
 from rich.console import Group
+
+from .model_limits import model_limits, parse_reset_time
 
 # Codex usage color thresholds (used_percent > threshold → that color)
 CODEX_RED_THRESHOLD = 95  # >95% → red
@@ -443,7 +446,6 @@ class UsageRenderer:
                 content, last_usage["seven_day"], weekly_limit_enabled, pacemaker_status
             )
 
-        # Model-specific 7-day limits (Sonnet, Opus) if available
         self._render_model_specific_limits(content, last_usage)
 
         # Pace-maker status (if available)
@@ -685,19 +687,14 @@ class UsageRenderer:
                 content.append(Text("⏰ Window expired", style="cyan"))
 
     def _render_model_specific_limits(self, content, usage_data):
-        """Render model-specific 7-day usage limits (Sonnet, Opus) if available
+        """Render the per-model 7-day usage limits the API reports, if any
 
         Args:
             content: List to append rendered content to
-            usage_data: Usage data dict that may contain seven_day_sonnet and seven_day_opus
+            usage_data: Usage data dict with "limits" and/or seven_day_<model>
         """
-        # Check and render Sonnet limit
-        if usage_data.get("seven_day_sonnet"):
-            self._render_model_limit(content, usage_data["seven_day_sonnet"], "Sonnet")
-
-        # Check and render Opus limit
-        if usage_data.get("seven_day_opus"):
-            self._render_model_limit(content, usage_data["seven_day_opus"], "Opus")
+        for name, model_data in model_limits(usage_data):
+            self._render_model_limit(content, model_data, name)
 
     def _render_model_limit(self, content, model_data, model_name):
         """Render a single model-specific 7-day limit
@@ -705,10 +702,10 @@ class UsageRenderer:
         Args:
             content: List to append rendered content to
             model_data: Model-specific usage data (utilization, resets_at)
-            model_name: Display name for the model (e.g., "Sonnet", "Opus")
+            model_name: Display name for the model (e.g., "Sonnet", "Fable")
         """
         utilization = model_data.get("utilization", 0)
-        resets_at = model_data.get("resets_at", "")
+        reset_time = parse_reset_time(model_data.get("resets_at"))
 
         # Determine color based on utilization (same logic as other limits)
         if utilization >= 100:
@@ -720,14 +717,16 @@ class UsageRenderer:
         else:
             bar_style = "bold green"
 
-        # Create label padded to 15 chars for alignment
-        # "7-Day Sonnet:" = 13 chars, "7-Day Opus:" = 11 chars
+        # ^ coupled name limit 11 with bar_width 26 and LEFT_COL_WIDTH; wider => row wraps
+        if cell_len(model_name) > 11:
+            model_name = set_cell_size(model_name, 10).rstrip() + "…"
         label = f"7-Day {model_name}:"
-        padding = " " * (15 - len(label))
+        label += " " * (15 - cell_len(label))
 
         # Progress bar
         progress = Progress(
-            TextColumn(f"[bold]{label}{padding}[/bold]"),
+            # ^ security API display_name => markup=False field, never in the format string
+            TextColumn("{task.description}", style="bold", markup=False),
             BarColumn(
                 bar_width=26,
                 complete_style=bar_style,
@@ -735,13 +734,12 @@ class UsageRenderer:
             ),
             TextColumn("[bold]{task.percentage:>3.0f}%[/bold]"),
         )
-        _ = progress.add_task("usage", total=100, completed=utilization)
+        _ = progress.add_task(label, total=100, completed=utilization)
 
         content.append(Text(""))  # spacing
         content.append(progress)
 
-        if resets_at:
-            reset_time = datetime.fromisoformat(resets_at)
+        if reset_time:
             now = datetime.now(timezone.utc)
             time_until = reset_time - now
 
@@ -1190,14 +1188,19 @@ class UsageRenderer:
                 color = "cyan"
             elif "agy" in hook_model.lower():
                 color = "bright_green"
-            left_lines.append(
-                self._fmt_kv(
-                    "Hook Model:",
-                    hook_model_label,
-                    f"[{color}]{hook_model_label}[/{color}]",
-                    status_col_width,
-                )
+            escaped = _escape_piece(hook_model_label, before_tag=True)
+            markup = f"[{color}]{escaped}[/{color}]"
+            value_width = cell_len(hook_model_label)
+            row = self._fmt_kv(
+                "Hook Model:", hook_model_label, markup, status_col_width
             )
+            if len("Hook Model: ") + value_width > status_col_width:
+                row = "Hook Model:\n" + " " * (status_col_width - value_width) + markup
+                table.columns[0].width = max(status_col_width, value_width)
+                if value_width + 4 + blockage_col_width > self.LEFT_COL_WIDTH:
+                    # ^ why 2-cell gap, not 4; ids <= 27 cells keep the blockage column whole
+                    table.padding = (0, 1)
+            left_lines.append(row)
 
         # Log level (0=CRITICAL, 1=ERROR, 2=WARNING, 3=INFO, 4=DEBUG)
         log_level = pacemaker_status.get("log_level", 2)

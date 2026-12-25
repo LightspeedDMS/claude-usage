@@ -15,29 +15,21 @@ from claude_usage.code_mode.shared_data_dir import (
     shared_umask,
 )
 
-# Feature column layout: 4 token types x 3 model families = 12 features
-FEATURE_NAMES = [
-    "opus_input",
-    "opus_output",
-    "opus_cache_read",
-    "opus_cache_create",
-    "sonnet_input",
-    "sonnet_output",
-    "sonnet_cache_read",
-    "sonnet_cache_create",
-    "haiku_input",
-    "haiku_output",
-    "haiku_cache_read",
-    "haiku_cache_create",
-]
+# ^ invariant MODEL_FAMILIES = append-only; order => column positions of both regressions
+MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+_TOKEN_TYPES = ("input", "output", "cache_read", "cache_create")
+
+FEATURE_NAMES = [f"{f}_{t}" for f in MODEL_FAMILIES for t in _TOKEN_TYPES]
 N_FEATURES = len(FEATURE_NAMES)
+
+WEIGHTED_FEATURE_NAMES = ["total_api_cost"] + [f"{f}_cost" for f in MODEL_FAMILIES]
 
 _COL_INPUT = 0
 _COL_OUTPUT = 1
 _COL_CACHE_READ = 2
 _COL_CACHE_CREATE = 3
 
-_FAMILY_OFFSET = {"opus": 0, "sonnet": 4, "haiku": 8}
+_FAMILY_OFFSET = {f: i * len(_TOKEN_TYPES) for i, f in enumerate(MODEL_FAMILIES)}
 
 # Near-zero threshold for safe division
 NEAR_ZERO = 1e-10
@@ -47,21 +39,16 @@ API_PRICING = {
     "opus": {"input": 15.0, "output": 75.0, "cache_read": 1.50, "cache_create": 18.75},
     "sonnet": {"input": 3.0, "output": 15.0, "cache_read": 0.30, "cache_create": 3.75},
     "haiku": {"input": 0.80, "output": 4.0, "cache_read": 0.08, "cache_create": 1.00},
+    "fable": {"input": 8.0, "output": 40.0, "cache_read": 0.20, "cache_create": 10.0},
 }
 
 _PROGRESS_INTERVAL = 100
 
 
 def classify_model(model_str: str) -> Optional[str]:
-    """Return 'opus', 'sonnet', 'haiku', or None for unrecognized models."""
+    """Return the model family name, or None for unrecognized models."""
     lower = model_str.lower()
-    if "opus" in lower:
-        return "opus"
-    if "sonnet" in lower:
-        return "sonnet"
-    if "haiku" in lower:
-        return "haiku"
-    return None
+    return next((family for family in MODEL_FAMILIES if family in lower), None)
 
 
 def parse_transcript_timestamp(ts: str) -> float:
